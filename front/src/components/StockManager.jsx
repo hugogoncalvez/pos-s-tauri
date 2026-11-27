@@ -147,6 +147,7 @@ const StockManager = () => {
         min_stock: true,
         unitName: false,
         tipo_venta: true,
+        product_type: true,
         supplierName: false,
         updatedAt: true,
         cost: false,
@@ -306,6 +307,16 @@ const StockManager = () => {
         { id: 'min_stock', label: 'Mínimo', align: 'center', valueGetter: ({ row }) => formatQuantity(row.min_stock, row) },
         { id: 'unitName', label: 'Medida', align: 'center' },
         { id: 'tipo_venta', label: 'Tipo Venta', align: 'center' },
+        {
+            id: 'product_type',
+            label: 'Tipo',
+            align: 'center',
+            valueGetter: ({ row }) => (
+                row.product_type === 'composite'
+                    ? (row.stock_mode === 'derived' ? 'Derivado' : 'Compuesto')
+                    : 'Simple'
+            )
+        },
         { id: 'supplierName', label: 'Proveedor', align: 'center' },
         { id: 'price', label: 'Precio Venta', align: 'center', valueGetter: ({ row }) => formatCurrency(row.price) },
         { id: 'cost', label: 'Costo', align: 'center', valueGetter: ({ row }) => formatCurrency(row.cost) },
@@ -604,6 +615,7 @@ const StockManager = () => {
                             formatCurrency={formatCurrency}
                             updating={updating}
                             guardando={guardando}
+                            onProduced={refetchStock}
                         />
                     </Box>
                 </DialogContent>

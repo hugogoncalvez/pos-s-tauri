@@ -35,21 +35,34 @@ const handleOfflineQuery = async (url) => {
 
     if (tableName === 'stock') {
       const searchTerm = urlObject.searchParams.get('name') || '';
+      const barcode = urlObject.searchParams.get('barcode') || '';
+      const sellableOnly = urlObject.searchParams.get('sellable') === 'true';
+      const purchasableOnly = urlObject.searchParams.get('purchasable') === 'true';
+      const unpaginated = urlObject.searchParams.get('unpaginated') === 'true';
       //console.log(`[Offline Query] Término de búsqueda para stock: "${searchTerm}"`);
       try {
-        let data;
+        let collection = db.stock.toCollection();
+        if (barcode) {
+          collection = collection.filter(product => product.barcode === barcode);
+        }
+        if (sellableOnly) {
+          collection = collection.filter(product => Number(product.is_sellable) !== 0);
+        }
+        if (purchasableOnly) {
+          collection = collection.filter(product => Number(product.is_purchasable) !== 0);
+        }
         if (searchTerm) {
           const searchWords = searchTerm.toLowerCase().split(' ').filter(word => word.length > 0);
-          data = await db.stock.filter(product => {
+          collection = collection.filter(product => {
             if (!product.name) return false;
             const productNameLower = product.name.toLowerCase();
             return searchWords.every(word => productNameLower.includes(word));
-          })
-            .limit(100)
-            .toArray();
-        } else {
-          data = await db.stock.limit(100).toArray();
+          });
         }
+        if (!unpaginated) {
+          collection = collection.limit(100);
+        }
+        const data = await collection.toArray();
         //console.log(`[Offline Query] Resultados encontrados en Dexie: ${data.length}`);
         return { products: data };
       } catch (error) {

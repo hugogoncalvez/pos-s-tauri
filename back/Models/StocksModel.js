@@ -27,6 +27,31 @@ const StocksModel = db.define('stock', {
     min_stock: { type: DataTypes.DECIMAL(10, 2) },
     supplier_id: { type: DataTypes.INTEGER },
     visible: { type: DataTypes.INTEGER },
+    product_type: {
+        type: DataTypes.ENUM('simple', 'composite'),
+        allowNull: false,
+        defaultValue: 'simple'
+    },
+    stock_mode: {
+        type: DataTypes.ENUM('stocked', 'derived'),
+        allowNull: false,
+        defaultValue: 'stocked'
+    },
+    is_sellable: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true
+    },
+    is_purchasable: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true
+    },
+    extra_cost: {
+        type: DataTypes.DECIMAL(12, 2),
+        allowNull: false,
+        defaultValue: 0
+    },
 }, {
     timestamps: true,
     tableName: 'stocks',

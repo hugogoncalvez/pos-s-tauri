@@ -88,6 +88,7 @@ export const findStockShortages = (items, products) => {
                 requested: entry.requested,
                 missing: entry.requested - available,
                 unit: stockItem.unitAbbreviation || stockItem.unitName || stockItem.unit?.abreviatura || stockItem.unit?.name || '',
+                product: stockItem,
             });
         }
     });

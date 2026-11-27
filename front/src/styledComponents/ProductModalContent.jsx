@@ -67,6 +67,18 @@ const allowsDecimalForForm = (values, unitsData) => {
     return DECIMAL_UNIT_NAMES.has(unitName);
 };
 
+const formatRecipeQuantity = (value) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? String(Number(parsed.toFixed(3))) : '0';
+};
+
+const getComponentUnitLabel = (item) => (
+    item?.unitAbbreviation
+    || item?.unit?.abreviatura
+    || item?.unit?.name
+    || ''
+);
+
 export const ProductModalContent = React.memo(({
     product,
     onSaveProduct,
@@ -78,7 +90,8 @@ export const ProductModalContent = React.memo(({
     setCategoryDialogOpen,
     formatCurrency,
     updating,
-    guardando
+    guardando,
+    onProduced
 }) => {
     const theme = useTheme();
 
@@ -98,10 +111,38 @@ export const ProductModalContent = React.memo(({
     const [isGeneratingBarcode, setIsGeneratingBarcode] = useState(false);
     const [nextPresentationBarcodeSequential, setNextPresentationBarcodeSequential] = useState(1);
 
+    // --- Estados para receta y producción ---
+    const [components, setComponents] = useState(product?.components || []);
+    const [componentValues, handleComponentInputChange, resetComponentForm, , setComponentValues] = useForm({ waste_percent: 0 });
+    const [editingComponentIndex, setEditingComponentIndex] = useState(null);
+    const [produceQuantity, setProduceQuantity] = useState('');
+    const [isProducing, setIsProducing] = useState(false);
+    const isComposite = values?.product_type === 'composite';
+
     // --- Queries de datos ---
     const { data: categoriesData, isLoading: isLoadingCategories } = UseQueryWithCache('categories', '/category', true, 0, { keepPreviousData: true });
     const { data: unitsData, isLoading: isLoadingUnits } = UseQueryWithCache('units', '/units', true, 0, { keepPreviousData: true });
     const { data: suppliersData, isLoading: isLoadingSuppliers } = UseQueryWithCache('suppliers', '/suppliers', true, 0, { keepPreviousData: true });
+    const { data: componentStockData, isLoading: isLoadingComponentStocks } = UseFetchQuery(
+        ['component-stock-options'],
+        '/stock?unpaginated=true',
+        isComposite,
+        0,
+        { keepPreviousData: true }
+    );
+
+    const componentOptions = useMemo(() => {
+        const products = Array.isArray(componentStockData?.products) ? componentStockData.products : [];
+        const currentComponents = components.map(component => component.component).filter(Boolean);
+        const optionsById = new Map();
+        [...products, ...currentComponents].forEach(item => {
+            if (!item?.id) return;
+            if (Number(item.id) === Number(values?.id)) return;
+            if (item.product_type === 'composite') return;
+            optionsById.set(Number(item.id), item);
+        });
+        return [...optionsById.values()];
+    }, [componentStockData, components, values?.id]);
 
     // Valores por defecto en el ALTA de productos (el negocio no vende al peso):
     // tipo de venta "Unitario" y unidad de medida "Unidad".
@@ -166,6 +207,7 @@ export const ProductModalContent = React.memo(({
                     resetForm(); // Limpiar todo el formulario
                     setValues(prev => ({ ...prev, barcode: currentBarcode })); // Restaurar solo el código de barras
                     setPresentations([]);
+                    setComponents([]);
                 }
             } else {
                 // Producto, presentación o combo encontrado: el código de barras ya está en uso
@@ -179,15 +221,18 @@ export const ProductModalContent = React.memo(({
                         console.info('Setting product values:', barcodeCheckData);
                         setValues(barcodeCheckData);
                         setPresentations(barcodeCheckData.presentations || []);
+                        setComponents(barcodeCheckData.components || []);
                     } else if (barcodeCheckData.type === 'presentation') {
                         setBarcodeError('Código de barras ya en uso por una presentación de otro producto.');
                         console.info('Setting presentation stock values:', barcodeCheckData.stock);
                         setValues(barcodeCheckData.stock);
                         setPresentations([barcodeCheckData]);
+                        setComponents([]);
                     } else if (barcodeCheckData.type === 'combo') {
                         setBarcodeError('Código de barras ya en uso por un combo. Los combos no se pueden editar desde aquí.');
                         resetForm();
                         setPresentations([]);
+                        setComponents([]);
                     }
                 }
             }
@@ -471,6 +516,150 @@ export const ProductModalContent = React.memo(({
         );
     }, [presentations, theme, setPresentations]);
 
+    const handleAddComponent = useCallback(() => {
+        const componentStockId = Number(componentValues.component_stock_id);
+        const quantity = Number(componentValues.quantity);
+        const wastePercent = componentValues.waste_percent === '' || componentValues.waste_percent === undefined || componentValues.waste_percent === null
+            ? 0
+            : Number(componentValues.waste_percent);
+
+        if (!Number.isInteger(componentStockId) || componentStockId <= 0) {
+            setProductModalError('Selecciona un insumo para la receta.');
+            return;
+        }
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+            setProductModalError('La cantidad del insumo debe ser mayor a cero.');
+            return;
+        }
+        if (!Number.isFinite(wastePercent) || wastePercent < 0 || wastePercent > 100) {
+            setProductModalError('La merma debe estar entre 0 y 100.');
+            return;
+        }
+        if (components.some((component, index) => (
+            Number(component.component_stock_id) === componentStockId
+            && index !== editingComponentIndex
+        ))) {
+            setProductModalError('Ese insumo ya está en la receta.');
+            return;
+        }
+
+        const selectedComponent = componentOptions.find(option => Number(option.id) === componentStockId);
+        const newComponent = {
+            component_stock_id: componentStockId,
+            quantity,
+            waste_percent: Number(wastePercent.toFixed(2)),
+            component: selectedComponent
+        };
+
+        if (editingComponentIndex !== null) {
+            setComponents(prev => prev.map((component, index) => (
+                index === editingComponentIndex ? { ...component, ...newComponent } : component
+            )));
+        } else {
+            setComponents(prev => [...prev, newComponent]);
+        }
+        setEditingComponentIndex(null);
+        resetComponentForm();
+        setProductModalError('');
+    }, [componentValues, components, componentOptions, editingComponentIndex, resetComponentForm]);
+
+    const handleEditComponent = useCallback((index) => {
+        const component = components[index];
+        if (!component) return;
+        setComponentValues({
+            component_stock_id: Number(component.component_stock_id),
+            quantity: Number(component.quantity),
+            waste_percent: Number(component.waste_percent) || 0
+        });
+        setEditingComponentIndex(index);
+    }, [components, setComponentValues]);
+
+    const handleDeleteComponent = useCallback((index) => {
+        setComponents(prev => prev.filter((_, componentIndex) => componentIndex !== index));
+        setEditingComponentIndex(null);
+        resetComponentForm();
+    }, [resetComponentForm]);
+
+    const recipeDirty = useMemo(() => {
+        const normalize = (list) => list
+            .map(component => ({
+                component_stock_id: Number(component.component_stock_id),
+                quantity: Number(Number(component.quantity || 0).toFixed(3)),
+                waste_percent: Number(Number(component.waste_percent || 0).toFixed(2))
+            }))
+            .sort((a, b) => a.component_stock_id - b.component_stock_id);
+        return JSON.stringify(normalize(components)) !== JSON.stringify(normalize(product?.components || []));
+    }, [components, product?.components]);
+
+    const handleProduce = useCallback(async () => {
+        if (!product?.id) {
+            setProductModalError('Guarda el producto antes de registrar una producción.');
+            return;
+        }
+        const quantity = Number(produceQuantity);
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+            setProductModalError('La cantidad a producir debe ser mayor a cero.');
+            return;
+        }
+        if (components.length === 0) {
+            setProductModalError('Carga al menos un insumo antes de producir.');
+            return;
+        }
+
+        setIsProducing(true);
+        setProductModalError('');
+        try {
+            const { data } = await Api.post(`/stock/${product.id}/produce`, { quantity });
+            setValues(prev => ({ ...prev, stock: data.stock, cost: data.cost }));
+            setProductModalSuccess(`Producción registrada. Stock actual: ${formatRecipeQuantity(data.stock)}.`);
+            setProduceQuantity('');
+            if (onProduced) onProduced();
+        } catch (error) {
+            setProductModalError(error.response?.data?.message || 'Error al registrar la producción.');
+        } finally {
+            setIsProducing(false);
+        }
+    }, [product?.id, produceQuantity, components.length, onProduced, setValues]);
+
+    const componentColumns = useMemo(() => [
+        { id: 'name', label: 'Insumo', align: 'left', valueGetter: ({ row }) => row.component?.name || '' },
+        { id: 'quantity', label: 'Cantidad', align: 'right', valueGetter: ({ row }) => formatRecipeQuantity(row.quantity) },
+        { id: 'unit', label: 'Unidad', align: 'left', valueGetter: ({ row }) => getComponentUnitLabel(row.component) },
+        { id: 'waste_percent', label: 'Merma %', align: 'right', valueGetter: ({ row }) => `${Number(row.waste_percent) || 0}%` },
+        {
+            id: 'cost',
+            label: 'Costo insumo',
+            align: 'right',
+            valueGetter: ({ row }) => formatCurrency(
+                (Number(row.component?.cost) || 0)
+                * (Number(row.quantity) || 0)
+                * (1 + ((Number(row.waste_percent) || 0) / 100))
+            )
+        },
+        { id: 'actions', label: 'Acciones', align: 'center' },
+    ], [formatCurrency]);
+
+    const renderComponentRow = useCallback((row, index) => (
+        <StyledTableRow hover role="checkbox" tabIndex={-1} key={row.id || index}>
+            {componentColumns.map((column) => {
+                if (column.id === 'actions') {
+                    return (
+                        <StyledTableCell key={column.id} align={column.align || 'center'}>
+                            <Tooltip title='Editar Insumo'>
+                                <IconButton size='small' color='info' onClick={() => handleEditComponent(index)}><EditIcon fontSize='small' /></IconButton>
+                            </Tooltip>
+                            <Tooltip title='Eliminar Insumo'>
+                                <IconButton size='small' color='warning' onClick={() => handleDeleteComponent(index)}><DeleteForeverIcon fontSize='small' /></IconButton>
+                            </Tooltip>
+                        </StyledTableCell>
+                    );
+                }
+                const value = column.valueGetter ? column.valueGetter({ row }) : row[column.id];
+                return <StyledTableCell key={column.id} align={column.align || 'center'}>{value ?? ''}</StyledTableCell>;
+            })}
+        </StyledTableRow>
+    ), [componentColumns, handleEditComponent, handleDeleteComponent]);
+
     const handleSaveProduct = useCallback(async () => {
 
         if (barcodeError && barcodeError !== 'Verificando...') {
@@ -483,7 +672,19 @@ export const ProductModalContent = React.memo(({
         }
 
 
-        const finalValues = { ...values, presentations };
+        const isCompositeProduct = values?.product_type === 'composite';
+        if (isCompositeProduct && components.length === 0) {
+            setProductModalError('Un producto compuesto debe tener al menos un insumo en su receta.');
+            return;
+        }
+
+        const finalValues = {
+            ...values,
+            product_type: isCompositeProduct ? 'composite' : 'simple',
+            stock_mode: isCompositeProduct && values?.stock_mode === 'derived' ? 'derived' : 'stocked',
+            presentations: isCompositeProduct ? [] : presentations,
+            components: isCompositeProduct ? components : []
+        };
         const camposRequeridos = { name: finalValues.name, stock: finalValues.stock, category_id: finalValues.category_id, units_id: finalValues.units_id, price: finalValues.price, tipo_venta: finalValues.tipo_venta, min_stock: finalValues.min_stock };
         const camposValidos = Object.values(camposRequeridos).every(campo => campo !== undefined && campo !== null && !validator.isEmpty(campo.toString(), { ignore_whitespace: true }));
 
@@ -493,18 +694,20 @@ export const ProductModalContent = React.memo(({
         }
 
         onSaveProduct(finalValues);
-    }, [barcodeError, isCheckingBarcode, values, presentations, onSaveProduct, isBarcodeValidated]);
+    }, [barcodeError, isCheckingBarcode, values, presentations, components, onSaveProduct, isBarcodeValidated]);
 
     useEffect(() => {
         if (product) {
             setValues(product);
             setPresentations(product.presentations || []);
+            setComponents(product.components || []);
             const existingPresentationBarcodes = (product.presentations || []).map(p => p.barcode).filter(Boolean);
             const nextSeq = getNextSequentialBarcodeNumber(existingPresentationBarcodes, '201');
             setNextPresentationBarcodeSequential(nextSeq);
         } else {
             resetForm();
             setPresentations([]);
+            setComponents([]);
             setNextPresentationBarcodeSequential(1);
         }
         setBarcodeError('');
@@ -512,7 +715,10 @@ export const ProductModalContent = React.memo(({
         setProductModalError('');
         setProductModalSuccess('');
         resetPresentationForm();
+        resetComponentForm();
         setEditingPresentationIndex(null);
+        setEditingComponentIndex(null);
+        setProduceQuantity('');
         setIsBarcodeValidated(true);
     }, [product]);
 
@@ -805,13 +1011,75 @@ export const ProductModalContent = React.memo(({
                         required
                         onClear={() => handleLocalInputChange({ target: { name: 'min_stock', value: '' } })}
                     />
+                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={isComposite}
+                                    onChange={(e) => {
+                                        const composite = e.target.checked;
+                                        setValues(prev => ({
+                                            ...prev,
+                                            product_type: composite ? 'composite' : 'simple',
+                                            stock_mode: 'stocked'
+                                        }));
+                                        setProductModalError('');
+                                    }}
+                                />
+                            }
+                            label='Producto compuesto (con receta)'
+                        />
+                    </Box>
+                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={values?.is_sellable === undefined || values?.is_sellable === null
+                                        ? true
+                                        : (values.is_sellable === true || Number(values.is_sellable) === 1)}
+                                    onChange={(e) => handleLocalInputChange({ target: { name: 'is_sellable', value: e.target.checked } })}
+                                />
+                            }
+                            label='Disponible para venta'
+                        />
+                    </Box>
+                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={values?.is_purchasable === undefined || values?.is_purchasable === null
+                                        ? true
+                                        : (values.is_purchasable === true || Number(values.is_purchasable) === 1)}
+                                    onChange={(e) => handleLocalInputChange({ target: { name: 'is_purchasable', value: e.target.checked } })}
+                                />
+                            }
+                            label='Disponible para compra'
+                        />
+                    </Box>
+                    {isComposite && (
+                        <TextFieldWithClear
+                            label='Costo extra por unidad'
+                            name='extra_cost'
+                            type='number'
+                            value={values?.extra_cost ?? ''}
+                            onChange={handleLocalInputChange}
+                            onClear={() => handleLocalInputChange({ target: { name: 'extra_cost', value: '' } })}
+                        />
+                    )}
+                    {isComposite && values?.stock_mode === 'derived' && (
+                        <Alert severity="info" sx={{ gridColumn: '1 / -1' }}>
+                            Los productos derivados se producirán automáticamente al vender. La producción avanzada estará disponible en la fase 2.
+                        </Alert>
+                    )}
                 </Box>
 
-                <Divider sx={{ my: 3 }} />
+                {!isComposite && (
+                    <>
+                        <Divider sx={{ my: 3 }} />
 
-                {/* Sección de Presentaciones */}
-                <Typography color={theme.palette.text.titlePrimary} variant="h6" gutterBottom>Presentaciones de Venta</Typography>
-                <Box
+                        {/* Sección de Presentaciones */}
+                        <Typography color={theme.palette.text.titlePrimary} variant="h6" gutterBottom>Presentaciones de Venta</Typography>
+                        <Box
                     sx={{
                         display: 'grid',
                         gridTemplateColumns: {
@@ -900,6 +1168,138 @@ export const ProductModalContent = React.memo(({
                             renderRow={renderPresentationRow}
                         />
                     </Box>
+                )}
+                    </>
+                )}
+
+                {isComposite && (
+                    <>
+                        <Divider sx={{ my: 3 }} />
+                        <Typography color={theme.palette.text.titlePrimary} variant="h6" gutterBottom>Receta / Insumos</Typography>
+                        <Alert severity="info" sx={{ mb: 2 }}>
+                            Define cuántos insumos consume producir una unidad de {values?.name || 'este producto'}. La producción descuenta los insumos y suma stock terminado.
+                        </Alert>
+                        {product?.id && recipeDirty && (
+                            <Alert severity="warning" sx={{ mb: 2 }}>
+                                Guarda los cambios de la receta antes de producir.
+                            </Alert>
+                        )}
+                        <Box
+                            sx={{
+                                display: 'grid',
+                                gridTemplateColumns: {
+                                    xs: '1fr',
+                                    md: '2fr 1fr 1fr auto'
+                                },
+                                gap: 2,
+                                alignItems: 'center'
+                            }}
+                        >
+                            <Autocomplete
+                                options={componentOptions}
+                                loading={isLoadingComponentStocks}
+                                getOptionLabel={(option) => {
+                                    const unit = getComponentUnitLabel(option);
+                                    return `${option?.name || ''}${unit ? ` (${unit})` : ''}`;
+                                }}
+                                value={componentOptions.find(option => Number(option.id) === Number(componentValues.component_stock_id)) || null}
+                                onChange={(event, newValue) => handleComponentInputChange({
+                                    target: {
+                                        name: 'component_stock_id',
+                                        value: newValue ? newValue.id : ''
+                                    }
+                                })}
+                                isOptionEqualToValue={(option, value) => Number(option.id) === Number(value.id)}
+                                renderOption={(props, option) => {
+                                    const { key, ...rest } = props;
+                                    return (
+                                        <li key={key} {...rest}>
+                                            {option.name} — stock {formatRecipeQuantity(option.stock)} {getComponentUnitLabel(option)}
+                                        </li>
+                                    );
+                                }}
+                                renderInput={(params) => (
+                                    <TextFieldWithClear
+                                        {...params}
+                                        label="Insumo"
+                                        name='component_stock_id'
+                                        onClear={() => handleComponentInputChange({ target: { name: 'component_stock_id', value: '' } })}
+                                    />
+                                )}
+                            />
+                            <TextFieldWithClear
+                                label='Cantidad por unidad'
+                                name='quantity'
+                                type='number'
+                                value={componentValues?.quantity ?? ''}
+                                onChange={handleComponentInputChange}
+                                onClear={() => handleComponentInputChange({ target: { name: 'quantity', value: '' } })}
+                            />
+                            <TextFieldWithClear
+                                label='Merma %'
+                                name='waste_percent'
+                                type='number'
+                                value={componentValues?.waste_percent ?? ''}
+                                onChange={handleComponentInputChange}
+                                onClear={() => handleComponentInputChange({ target: { name: 'waste_percent', value: '' } })}
+                            />
+                            <StyledButton variant="contained" onClick={handleAddComponent}>
+                                {editingComponentIndex !== null ? 'Actualizar' : 'Agregar'}
+                            </StyledButton>
+                        </Box>
+
+                        {components.length > 0 ? (
+                            <Box sx={{ mt: 3 }}>
+                                <Typography variant="subtitle1" gutterBottom>Insumos de la receta:</Typography>
+                                <EnhancedTable
+                                    columns={componentColumns}
+                                    data={components}
+                                    loading={false}
+                                    pagination={false}
+                                    renderRow={renderComponentRow}
+                                />
+                            </Box>
+                        ) : (
+                            <Alert severity="warning" sx={{ mt: 2 }}>
+                                Agrega al menos un insumo para poder guardar el producto compuesto.
+                            </Alert>
+                        )}
+
+                        {product?.id && values?.stock_mode !== 'derived' && (
+                            <>
+                                <Divider sx={{ my: 3 }} />
+                                <Typography color={theme.palette.text.titlePrimary} variant="h6" gutterBottom>Producción</Typography>
+                                <Typography variant="body2" sx={{ mb: 2 }}>
+                                    Stock terminado actual: {formatRecipeQuantity(values?.stock)}
+                                </Typography>
+                                <Box
+                                    sx={{
+                                        display: 'grid',
+                                        gridTemplateColumns: { xs: '1fr', sm: '1fr auto' },
+                                        gap: 2,
+                                        alignItems: 'center',
+                                        maxWidth: 520
+                                    }}
+                                >
+                                    <TextFieldWithClear
+                                        label='Cantidad a producir'
+                                        name='produce_quantity'
+                                        type='number'
+                                        value={produceQuantity}
+                                        onChange={(e) => setProduceQuantity(e.target.value)}
+                                        onClear={() => setProduceQuantity('')}
+                                    />
+                                    <StyledButton
+                                        variant="contained"
+                                        onClick={handleProduce}
+                                        disabled={isProducing || components.length === 0 || recipeDirty}
+                                    >
+                                        {isProducing ? <CircularProgress size={24} color="inherit" /> : 'Producir'}
+                                    </StyledButton>
+                                </Box>
+                            </>
+                        )}
+                    </>
                 )}
             </DialogContent>
             <DialogActions>

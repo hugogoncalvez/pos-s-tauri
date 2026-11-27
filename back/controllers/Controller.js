@@ -7,7 +7,8 @@ import {
     ThemeSettingModel, PendingTicketModel, ProductPresentationsModel, ProductPromotionsModel,
     ComboModel, ComboItem, PermissionModel, UserPermissionModel, BusinessConfigModel,
     QuoteModel, SupplierPaymentsModel, SupplierPaymentAllocationModel, PurchaseConditionChangeModel,
-    SupplierOrderModel, SupplierOrderDetailModel, CreditNoteModel, CreditNoteDetailModel
+    SupplierOrderModel, SupplierOrderDetailModel, CreditNoteModel, CreditNoteDetailModel,
+    ProductComponentModel, ProductionOrderModel
 } from '../database/associations.js';
 import SupplierOrderCounterModel from '../Models/SupplierOrderCounterModel.js';
 import CustomerPaymentsModel from '../Models/CustomerPaymentsModel.js';
@@ -16,6 +17,10 @@ import { Op, QueryTypes } from "sequelize";
 import bcrypt from 'bcryptjs';
 import { logAudit } from '../middleware/auditMiddleware.js';
 import { buildSessionAggregateMap } from '../services/cashAggregates.js';
+import {
+    replaceRecipe,
+    validateRecipeComponents
+} from '../services/productComponentService.js';
 import modulePermissions from '../config/modulePermissions.js';
 import { getPaymentAmountError } from '../utils/paymentValidation.js';
 
@@ -59,6 +64,26 @@ const formatStockQuantity = (value) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? String(Number(parsed.toFixed(3))) : '0';
 };
+
+const buildStockComponentsInclude = () => ({
+    model: ProductComponentModel,
+    as: 'components',
+    required: false,
+    include: [{
+        model: StockModel,
+        as: 'component',
+        attributes: [
+            'id', 'name', 'stock', 'cost', 'tipo_venta', 'permite_decimales',
+            'units_id', 'product_type', 'stock_mode', 'is_sellable', 'is_purchasable'
+        ],
+        include: [{
+            model: UnitModel,
+            as: 'unit',
+            attributes: ['id', 'name', 'abreviatura'],
+            required: false
+        }]
+    }]
+});
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
@@ -1025,7 +1050,13 @@ export const createFullPurchase = async (req, res) => {
                 updatedAt: newPurchase.createdAt
             }, { transaction });
 
-            const stockItem = await StockModel.findByPk(stock_id, { transaction });
+            const stockItem = await StockModel.findByPk(stock_id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            });
+            if (stockItem && Number(stockItem.is_purchasable) === 0) {
+                throw new ValidationError(`${stockItem.name} no está disponible para compras.`);
+            }
             if (stockItem) {
                 await stockItem.increment('stock', {
                     by: quantity,
@@ -1396,23 +1427,50 @@ export const updatePurchase = async (req, res) => {
 export const createStocks = async (req, res) => {
     const transaction = await db.transaction();
     try {
-        const { presentations, ...productData } = req.body;
-        productData.visible = 1; // Asegurar que el producto sea visible por defecto
+        const { presentations, components, ...productData } = req.body;
+        productData.visible = 1;
 
-        // 1. Crear el producto principal
+        const productType = productData.product_type === 'composite' ? 'composite' : 'simple';
+        productData.product_type = productType;
+        let normalizedComponents = [];
+
+        if (productType === 'composite') {
+            if (Array.isArray(presentations) && presentations.length > 0) {
+                throw new ValidationError('Un producto compuesto no puede tener presentaciones de venta.');
+            }
+            productData.stock_mode = productData.stock_mode === 'derived' ? 'derived' : 'stocked';
+            const validation = await validateRecipeComponents({
+                parentStockId: null,
+                components,
+                transaction
+            });
+            normalizedComponents = validation.components;
+        } else {
+            if (Array.isArray(components) && components.length > 0) {
+                throw new ValidationError('Solo los productos compuestos pueden tener una receta.');
+            }
+            productData.stock_mode = 'stocked';
+        }
+
         const newProduct = await StockModel.create(productData, { transaction });
 
-        // 2. Si hay presentaciones, crearlas y asociarlas
-        if (presentations && Array.isArray(presentations) && presentations.length > 0) {
+        if (productType === 'simple' && presentations && Array.isArray(presentations) && presentations.length > 0) {
             for (const pres of presentations) {
                 await ProductPresentationsModel.create({
                     ...pres,
-                    stock_id: newProduct.id // Enlazar con el ID del nuevo producto
+                    stock_id: newProduct.id
                 }, { transaction });
             }
         }
 
-        // 3. Si todo fue bien, confirmar la transacción
+        if (normalizedComponents.length > 0) {
+            await replaceRecipe({
+                parentStockId: newProduct.id,
+                components: normalizedComponents,
+                transaction
+            });
+        }
+
         await transaction.commit();
 
         res.status(201).json({
@@ -1421,10 +1479,9 @@ export const createStocks = async (req, res) => {
         });
 
     } catch (error) {
-        // 4. Si algo falla, revertir la transacción
         await transaction.rollback();
         console.error("Error en createStocks:", error);
-        res.status(500).json({ message: 'Error al crear el producto: ' + error.message });
+        res.status(error.statusCode || 500).json({ message: 'Error al crear el producto: ' + error.message });
     }
 };
 
@@ -1436,6 +1493,7 @@ export const getStock = async (req, res) => {
             where: {
                 id: req.params.id
             },
+            include: [buildStockComponentsInclude()]
         })
         res.json(stock)
     } catch (error) {
@@ -1454,12 +1512,21 @@ export const getStocks = async (req, res) => {
             supplier_id,
             tipo_venta,
             low_stock,
-            unpaginated
+            unpaginated,
+            sellable,
+            purchasable
         } = req.query;
 
         let whereClause = {
             visible: 1
         };
+
+        if (sellable === 'true') {
+            whereClause.is_sellable = 1;
+        }
+        if (purchasable === 'true') {
+            whereClause.is_purchasable = 1;
+        }
 
         if (name) {
             const searchTerms = name.split(' ').filter(term => term.length > 0);
@@ -1493,6 +1560,7 @@ export const getStocks = async (req, res) => {
                 'id', 'barcode', 'name', 'description', 'cost', 'stock', 'visible',
                 'category_id', 'createdAt', 'updatedAt', 'units_id', 'price',
                 'min_stock', 'tipo_venta', 'supplier_id', 'permite_decimales',
+                'product_type', 'stock_mode', 'is_sellable', 'is_purchasable', 'extra_cost',
                 [db.col('unit.name'), 'unitName'],
                 [db.col('unit.abreviatura'), 'unitAbbreviation'],
                 [db.col('stockCategory.name'), 'categoryName']
@@ -1522,12 +1590,14 @@ export const getStocks = async (req, res) => {
                     as: 'presentations', // Alias defined in associations.js
                     attributes: ['id', 'name', 'quantity_in_base_units', 'price', 'barcode'],
                     required: false, // A product might not have presentations yet
-                }
+                },
+                buildStockComponentsInclude()
             ],
             where: whereClause,
             order: [
                 ["id", "ASC"]
             ],
+            distinct: true,
         };
 
         if (unpaginated !== 'true') {
@@ -1573,6 +1643,8 @@ export const getStocks = async (req, res) => {
 export const getProductByBarcode = async (req, res) => {
     try {
         const { barcode } = req.params;
+        const sellableOnly = req.query.sellable === 'true';
+        const purchasableOnly = req.query.purchasable === 'true';
 
         // 1. Buscar si el código de barras corresponde a un combo activo
         const combo = await ComboModel.findOne({
@@ -1593,6 +1665,9 @@ export const getProductByBarcode = async (req, res) => {
         });
 
         if (combo) {
+            if (purchasableOnly) {
+                return res.status(404).json({ message: 'Producto o combo no encontrado' });
+            }
             // Si se encuentra un combo, devolverlo con un tipo específico
             return res.json({ ...combo.toJSON(), type: 'combo' });
         }
@@ -1606,7 +1681,8 @@ export const getProductByBarcode = async (req, res) => {
                     as: 'stock', // Asegúrate que este alias es correcto
                     include: [
                         { model: UnitModel, as: 'unit', attributes: ['name', 'abreviatura'] },
-                        { model: StockCategoryModel, as: 'stockCategory', attributes: ['name'] }
+                        { model: StockCategoryModel, as: 'stockCategory', attributes: ['name'] },
+                        buildStockComponentsInclude()
                     ]
                 }
             ]
@@ -1614,6 +1690,12 @@ export const getProductByBarcode = async (req, res) => {
 
         if (presentation) {
             const presentationJson = presentation.toJSON();
+            if (sellableOnly && Number(presentationJson.stock.is_sellable) === 0) {
+                return res.status(404).json({ message: 'Producto o combo no encontrado' });
+            }
+            if (purchasableOnly && Number(presentationJson.stock.is_purchasable) === 0) {
+                return res.status(404).json({ message: 'Producto o combo no encontrado' });
+            }
             // Añadir datos de la unidad base para conveniencia del frontend
             presentationJson.unitName = presentationJson.stock.unit.name;
             presentationJson.unitAbbreviation = presentationJson.stock.unit.abreviatura;
@@ -1625,12 +1707,18 @@ export const getProductByBarcode = async (req, res) => {
 
         // 3. Si no es ni combo ni presentación, buscar un producto base
         const product = await StockModel.findOne({
-            where: { barcode, visible: 1 },
+            where: {
+                barcode,
+                visible: 1,
+                ...(sellableOnly ? { is_sellable: 1 } : {}),
+                ...(purchasableOnly ? { is_purchasable: 1 } : {})
+            },
             include: [
                 { model: UnitModel, as: 'unit', attributes: ['name', 'abreviatura'] },
                 { model: StockCategoryModel, as: 'stockCategory', attributes: ['name'] },
                 { model: SupplierModel, as: 'supplier', attributes: ['nombre'] },
-                { model: ProductPresentationsModel, as: 'presentations', required: false }
+                { model: ProductPresentationsModel, as: 'presentations', required: false },
+                buildStockComponentsInclude()
             ]
         });
 
@@ -1694,35 +1782,98 @@ export const checkBarcodeGlobalUniqueness = async (req, res) => {
 export const updateStock = async (req, res) => {
     const transaction = await db.transaction();
     try {
-        const { presentations, ...productData } = req.body; // Extract presentations
+        const { presentations, components, ...productData } = req.body;
         const productId = req.params.id;
+        const hasComponentsPayload = Object.prototype.hasOwnProperty.call(req.body, 'components');
 
-        // 1. Obtener el estado anterior para la auditoría
-        const productBeforeUpdate = await StockModel.findByPk(productId, { transaction });
+        const productBeforeUpdate = await StockModel.findByPk(productId, {
+            transaction,
+            lock: transaction.LOCK.UPDATE
+        });
         if (!productBeforeUpdate) {
-            await transaction.rollback();
-            return res.status(404).json({ message: 'Producto no encontrado' });
+            throw new ValidationError('Producto no encontrado.', 404);
         }
         const oldValues = productBeforeUpdate.toJSON();
+        const oldProductType = oldValues.product_type || 'simple';
 
-        // 2. Actualizar el producto principal
+        let targetProductType = oldProductType;
+        if (productData.product_type !== undefined) {
+            if (!['simple', 'composite'].includes(productData.product_type)) {
+                throw new ValidationError('El tipo de producto debe ser simple o compuesto.');
+            }
+            targetProductType = productData.product_type;
+        }
+
+        let normalizedComponents = null;
+        if (targetProductType === 'composite') {
+            if (Array.isArray(presentations) && presentations.length > 0) {
+                throw new ValidationError('Un producto compuesto no puede tener presentaciones de venta.');
+            }
+
+            productData.product_type = 'composite';
+            productData.stock_mode = productData.stock_mode === 'derived'
+                ? 'derived'
+                : (productData.stock_mode === 'stocked'
+                    ? 'stocked'
+                    : (oldProductType === 'composite' ? (oldValues.stock_mode || 'stocked') : 'stocked'));
+
+            if (hasComponentsPayload) {
+                const validation = await validateRecipeComponents({
+                    parentStockId: productId,
+                    components,
+                    transaction
+                });
+                normalizedComponents = validation.components;
+            } else if (oldProductType !== 'composite') {
+                throw new ValidationError('Un producto compuesto debe tener al menos un insumo en su receta.');
+            } else {
+                const existingRecipeCount = await ProductComponentModel.count({
+                    where: { parent_stock_id: productId },
+                    transaction
+                });
+                if (existingRecipeCount === 0) {
+                    throw new ValidationError('Un producto compuesto debe tener al menos un insumo en su receta.');
+                }
+            }
+        } else {
+            if (hasComponentsPayload && Array.isArray(components) && components.length > 0) {
+                throw new ValidationError('Solo los productos compuestos pueden tener una receta.');
+            }
+            productData.product_type = 'simple';
+            productData.stock_mode = 'stocked';
+        }
+
         await StockModel.update(productData, {
             where: { id: productId },
             transaction
         });
 
-        // 3. Manejar presentaciones (reemplazo completo)
         await ProductPresentationsModel.destroy({
             where: { stock_id: productId },
             transaction
         });
 
-        if (presentations && Array.isArray(presentations) && presentations.length > 0) {
+        if (targetProductType === 'simple' && presentations && Array.isArray(presentations) && presentations.length > 0) {
             const presentationsToCreate = presentations.map(pres => ({
                 ...pres,
                 stock_id: productId
             }));
             await ProductPresentationsModel.bulkCreate(presentationsToCreate, { transaction });
+        }
+
+        if (targetProductType === 'composite' && normalizedComponents !== null) {
+            await replaceRecipe({
+                parentStockId: productId,
+                components: normalizedComponents,
+                transaction
+            });
+        }
+
+        if (targetProductType === 'simple') {
+            await ProductComponentModel.destroy({
+                where: { parent_stock_id: productId },
+                transaction
+            });
         }
 
         const auditData = {
@@ -1731,7 +1882,10 @@ export const updateStock = async (req, res) => {
             entity_type: 'stock',
             entity_id: productId,
             old_values: oldValues,
-            new_values: productData,
+            new_values: {
+                ...productData,
+                ...(normalizedComponents !== null ? { components: normalizedComponents } : {})
+            },
             details: `Se actualizó el producto ${oldValues.name} (ID: ${productId}).`
         };
 
@@ -1743,7 +1897,7 @@ export const updateStock = async (req, res) => {
     } catch (error) {
         await transaction.rollback();
         console.error("Error en updateStock:", error);
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({ message: error.message });
     }
 }
 
@@ -1758,6 +1912,22 @@ export const deleteStock = async (req, res) => {
         if (!productToDelete) {
             await transaction.rollback();
             return res.status(404).json({ message: 'Producto no encontrado' });
+        }
+
+        const productionOrderCount = await ProductionOrderModel.count({
+            where: { parent_stock_id: productId },
+            transaction
+        });
+        if (productionOrderCount > 0) {
+            throw new ValidationError('No se puede eliminar el producto porque tiene órdenes de producción asociadas.', 409);
+        }
+
+        const usedInRecipeCount = await ProductComponentModel.count({
+            where: { component_stock_id: productId },
+            transaction
+        });
+        if (usedInRecipeCount > 0) {
+            throw new ValidationError('No se puede eliminar el producto porque es insumo de una receta.', 409);
         }
 
         await productToDelete.destroy({ transaction });
@@ -1776,7 +1946,7 @@ export const deleteStock = async (req, res) => {
         res.json({ message: 'Registro eliminado correctamente' });
     } catch (error) {
         await transaction.rollback();
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({ message: error.message });
     }
 };
 
@@ -2590,6 +2760,22 @@ export const createSale = async (req, res) => {
             });
             const paymentMethodsMap = new Map(paymentMethodsList.map(pm => [pm.id, pm]));
 
+            const compositeStockIds = stockItems
+                .filter(stock => stock.product_type === 'composite')
+                .map(stock => Number(stock.id));
+            const recipeRows = compositeStockIds.length
+                ? await ProductComponentModel.findAll({
+                    where: { parent_stock_id: { [Op.in]: compositeStockIds } },
+                    attributes: ['id', 'parent_stock_id'],
+                    transaction
+                })
+                : [];
+            const recipeCountByStockId = new Map();
+            recipeRows.forEach(row => {
+                const key = Number(row.parent_stock_id);
+                recipeCountByStockId.set(key, (recipeCountByStockId.get(key) || 0) + 1);
+            });
+
             const creditBalancePayments = payments.filter(payment => {
                 const method = paymentMethodsMap.get(payment.payment_method_id);
                 if (!method) return false;
@@ -2697,6 +2883,24 @@ export const createSale = async (req, res) => {
                 if (!stockItem) {
                     validationErrors.push(`Producto ID ${item.stock_id} no encontrado`);
                     continue;
+                }
+                if (Number(stockItem.is_sellable) === 0) {
+                    validationErrors.push(`${stockItem.name} no está disponible para la venta`);
+                    continue;
+                }
+                if (stockItem.product_type === 'composite') {
+                    if (stockItem.stock_mode === 'derived') {
+                        validationErrors.push(`${stockItem.name} es un producto derivado y se produce automáticamente en la fase 2`);
+                        continue;
+                    }
+                    if ((recipeCountByStockId.get(Number(stockItem.id)) || 0) === 0) {
+                        validationErrors.push(`${stockItem.name} no tiene una receta cargada`);
+                        continue;
+                    }
+                    if (item.presentation_id) {
+                        validationErrors.push(`${stockItem.name} es compuesto y no admite presentaciones`);
+                        continue;
+                    }
                 }
 
                 const rawQuantity = toPositiveNumber(item.quantity);
@@ -3184,23 +3388,104 @@ export const getSalesDetails = async (req, res) => {
 
 // Eliminar una venta (para manejo de transacciones fallidas)
 export const deleteSale = async (req, res) => {
+    const transaction = await db.transaction();
     try {
         const saleId = req.params.id;
 
-        // Primero eliminar los detalles de la venta si existen
-        await SaleDetailModel.destroy({
-            where: { sales_Id: saleId }
+        const sale = await SaleModel.findByPk(saleId, {
+            transaction,
+            lock: transaction.LOCK.UPDATE
+        });
+        if (!sale) {
+            throw new ValidationError('Venta no encontrada.', 404);
+        }
+
+        const activeCreditNote = await CreditNoteModel.findOne({
+            where: { sale_id: saleId },
+            transaction
+        });
+        if (activeCreditNote) {
+            throw new ValidationError(
+                `No se puede eliminar la venta porque tiene la nota de crédito #${activeCreditNote.numero} asociada (${activeCreditNote.estado}).`,
+                409
+            );
+        }
+
+        const details = await SaleDetailModel.findAll({
+            where: { sales_Id: saleId },
+            transaction
+        });
+        const comboIds = [...new Set(details
+            .filter(detail => detail.combo_id)
+            .map(detail => Number(detail.combo_id)))];
+        const comboItems = comboIds.length
+            ? await ComboItem.findAll({
+                where: { combo_id: { [Op.in]: comboIds } },
+                transaction
+            })
+            : [];
+        const comboItemsMap = new Map();
+        comboItems.forEach(item => {
+            if (!comboItemsMap.has(Number(item.combo_id))) comboItemsMap.set(Number(item.combo_id), []);
+            comboItemsMap.get(Number(item.combo_id)).push(item);
         });
 
-        // Luego eliminar la venta principal
-        await SaleModel.destroy({
-            where: { id: saleId }
+        const stockUpdates = new Map();
+        for (const detail of details) {
+            if (detail.stock_id) {
+                const stockId = Number(detail.stock_id);
+                stockUpdates.set(stockId, (stockUpdates.get(stockId) || 0) + Number(detail.quantity));
+            }
+            if (detail.combo_id) {
+                const components = comboItemsMap.get(Number(detail.combo_id)) || [];
+                components.forEach(component => {
+                    const stockId = Number(component.stock_id);
+                    const quantity = Number(component.quantity) * Number(detail.quantity);
+                    stockUpdates.set(stockId, (stockUpdates.get(stockId) || 0) + quantity);
+                });
+            }
+        }
+
+        for (const [stockId, quantity] of stockUpdates.entries()) {
+            if (!Number.isFinite(quantity) || quantity === 0) continue;
+            await StockModel.increment('stock', {
+                by: quantity,
+                where: { id: stockId },
+                transaction
+            });
+        }
+
+        await SaleDetailModel.destroy({
+            where: { sales_Id: saleId },
+            transaction
         });
+
+        await SaleModel.destroy({
+            where: { id: saleId },
+            transaction
+        });
+
+        await transaction.commit();
+
+        void logAudit({
+            user_id: req.usuario?.id || null,
+            action: 'ELIMINAR_VENTA',
+            entity_type: 'sale',
+            entity_id: saleId,
+            old_values: sale.toJSON(),
+            new_values: {
+                restored_stock: Object.fromEntries(stockUpdates)
+            },
+            details: `Se eliminó la venta #${saleId} y se repuso el stock de sus productos.`
+        }, req);
 
         res.json({ message: 'Venta eliminada correctamente' });
     } catch (error) {
+        if (!transaction.finished) {
+            await transaction.rollback();
+        }
         console.error("Error al eliminar la venta:", error);
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({ message: error.message });
     }
 };
 

@@ -77,6 +77,46 @@ const isCreditBalanceMethod = (method) => {
     return name.includes('saldo a favor');
 };
 
+const escapeSaleHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#039;'
+}[character]));
+
+const formatSaleQuantity = (value) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? String(Number(parsed.toFixed(3))) : '0';
+};
+
+const buildCompositeStockHelp = (product, missingQuantity = 0) => {
+    if (product?.product_type !== 'composite') return '';
+    if (product.stock_mode === 'derived') {
+        return '<p>Es un producto derivado y se producirá automáticamente en la fase 2.</p>';
+    }
+
+    const components = Array.isArray(product.components) ? product.components : [];
+    if (components.length === 0) {
+        return '<p>El producto compuesto no tiene una receta cargada. Cargala desde Stock → editar producto.</p>';
+    }
+
+    const quantityToProduce = Number(missingQuantity) > 0 ? Number(missingQuantity) : 1;
+    const details = components.map((component) => {
+        const componentData = component.component || {};
+        const quantity = Number(component.quantity) || 0;
+        const wastePercent = Number(component.waste_percent) || 0;
+        const required = quantity * quantityToProduce * (1 + (wastePercent / 100));
+        const available = Number(componentData.stock);
+        const unit = componentData.unit?.abreviatura || componentData.unit?.name || '';
+        const unitSuffix = unit ? ` ${unit}` : '';
+        const lacking = Number.isFinite(available) && available < required;
+        return `${escapeSaleHtml(componentData.name || `Producto #${component.component_stock_id}`)}: ${formatSaleQuantity(required)}${unitSuffix}${lacking ? ` (disponible ${formatSaleQuantity(available)})` : ''}`;
+    }).join('<br/>');
+
+    return `<p><strong>Producto compuesto.</strong> Podés producir stock desde Stock → editar producto → Producir.</p><p>Insumos para ${formatSaleQuantity(quantityToProduce)} unidad(es):</p><p>${details}</p>`;
+};
+
 /**
  * Calcula los totales, recargos y saldos para una venta con pagos mixtos,
  * utilizando una lógica de cálculo directo para los recargos.
@@ -248,7 +288,7 @@ const Ventas = () => {
   // Hooks
   const { data: stockData, refetch: reStock, isLoading: stockLoading } = UseFetchQuery(
     ['stock', productSearchTerm], // La clave de la query incluye el término de búsqueda
-    `/stock?limit=100&name=${productSearchTerm}`,
+    `/stock?limit=100&name=${productSearchTerm}&sellable=true`,
     !!usuario,
     0,
     { keepPreviousData: true } // Opcional: mantiene los datos anteriores mientras se cargan los nuevos
@@ -458,7 +498,7 @@ const Ventas = () => {
 
       const shortageList = shortages
         .map((shortage) => (
-          `<li><strong>${escapeHtml(shortage.name)}</strong>: stock actual ${formatQuantityWithUnit(shortage.available, shortage.unit)}, solicitado ${formatQuantityWithUnit(shortage.requested, shortage.unit)}, faltan ${formatQuantityWithUnit(shortage.missing, shortage.unit)}</li>`
+          `<li><strong>${escapeHtml(shortage.name)}</strong>: stock actual ${formatQuantityWithUnit(shortage.available, shortage.unit)}, solicitado ${formatQuantityWithUnit(shortage.requested, shortage.unit)}, faltan ${formatQuantityWithUnit(shortage.missing, shortage.unit)}${buildCompositeStockHelp(shortage.product, shortage.missing)}</li>`
         ))
         .join('');
 
@@ -1508,6 +1548,7 @@ const Ventas = () => {
             html: `
               <p>Producto: <strong>${itemToAdd.name}</strong></p>
               <p>Cantidad Solicitada: <strong>${itemToAdd.quantity_for_stock_deduction}</strong></p>
+              ${buildCompositeStockHelp(stockItem, itemToAdd.quantity_for_stock_deduction - availableStock)}
               <br/>
               <p>¿Desea continuar la venta y dejar el stock en negativo?</p>
             `,
@@ -1790,7 +1831,14 @@ const Ventas = () => {
     if (availableStock < requestedQuantity) {
       mostrarConfirmacion({
         title: 'Stock Insuficiente',
-        text: `Producto: ${product.name}. Stock Disponible: ${availableStock}. Stock Solicitado: ${requestedQuantity}. ¿Desea continuar la venta y dejar el stock en negativo?`,
+        html: `
+          <p>Producto: <strong>${escapeSaleHtml(product.name)}</strong></p>
+          <p>Stock Disponible: <strong>${formatSaleQuantity(availableStock)}</strong></p>
+          <p>Stock Solicitado: <strong>${formatSaleQuantity(requestedQuantity)}</strong></p>
+          ${buildCompositeStockHelp(product, requestedQuantity - availableStock)}
+          <br/>
+          <p>¿Desea continuar la venta y dejar el stock en negativo?</p>
+        `,
         icon: 'warning',
         confirmButtonText: 'Sí, continuar',
         cancelButtonText: 'No, cancelar'
@@ -1879,6 +1927,7 @@ const Ventas = () => {
               <p>Producto: <strong>${itemToAdd.name}</strong></p>
               <p>Stock Disponible: <strong>${availableStock}</strong></p>
               <p>Cantidad Solicitada: <strong>${itemToAdd.quantity_for_stock_deduction}</strong></p>
+              ${buildCompositeStockHelp(stockItem, itemToAdd.quantity_for_stock_deduction - availableStock)}
               <br/>
               <p>¿Desea continuar la venta y dejar el stock en negativo?</p>
             `,
@@ -1950,7 +1999,7 @@ const Ventas = () => {
 
     setIsScanningBarcode(true);
     try {
-      const { data: item } = await Api.get(`/stock/barcode/${barcode}`);
+      const { data: item } = await Api.get(`/stock/barcode/${barcode}?sellable=true`);
 
       if (!item) {
         mostrarInfo('Producto o combo no encontrado. Presione "Alt+x" para ingresar manualmente', theme);
@@ -2006,7 +2055,7 @@ const Ventas = () => {
             if (availableStock < stockToDeduct) {
               mostrarConfirmacion({
                 title: 'Stock Insuficiente',
-                html: `<p>Stock insuficiente para la presentación <strong>${matchingPresentation.name}</strong>.</p><p>¿Desea forzar la venta?</p>`,
+                html: `<p>Stock insuficiente para la presentación <strong>${matchingPresentation.name}</strong>.</p>${buildCompositeStockHelp(item, stockToDeduct - availableStock)}<p>¿Desea forzar la venta?</p>`,
                 icon: 'warning',
                 confirmButtonText: 'Sí, continuar',
                 cancelButtonText: 'No, cancelar'

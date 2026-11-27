@@ -58,7 +58,7 @@ class SyncService {
 
       // 2. Limpiar tablas antiguas y guardar los nuevos datos en una transacción atómica
       await db.transaction('rw', [
-        db.stock, db.presentations, db.categories, db.customers,
+        db.stock, db.presentations, db.product_components, db.categories, db.customers,
         db.promotions, db.combos, db.payment_methods, db.active_cash_session,
         db.elements, db.theme_settings, db.units // <--- ADD db.units
       ], async () => {
@@ -66,6 +66,7 @@ class SyncService {
         await Promise.all([
           db.stock.clear(),
           db.presentations.clear(),
+          db.product_components.clear(),
           db.categories.clear(),
           db.customers.clear(),
           db.promotions.clear(),
@@ -90,10 +91,19 @@ class SyncService {
 
         // Extraer y guardar stock y presentaciones
         const allPresentations = [];
+        const allProductComponents = [];
         stockData.forEach(product => {
           if (product.presentations && product.presentations.length > 0) {
             product.presentations.forEach(pres => {
               allPresentations.push({ ...pres, stock_id: product.id });
+            });
+          }
+          if (product.components && product.components.length > 0) {
+            product.components.forEach(component => {
+              allProductComponents.push({
+                ...component,
+                parent_stock_id: product.id
+              });
             });
           }
         });
@@ -101,6 +111,9 @@ class SyncService {
         await db.stock.bulkPut(stockData);
         if (allPresentations.length > 0) {
           await db.presentations.bulkPut(allPresentations);
+        }
+        if (allProductComponents.length > 0) {
+          await db.product_components.bulkPut(allProductComponents);
         }
 
         // Guardar resto de los datos
@@ -615,16 +628,37 @@ class SyncService {
    */
   async updateLocalStock(items) {
     for (const item of items) {
-      if (item.tipo === 'producto' && item.id) {
+      const itemType = item.type || item.tipo;
+      const quantity = Number(item.quantity_for_stock_deduction ?? item.quantity ?? 0);
+      if (!Number.isFinite(quantity) || quantity <= 0) continue;
+
+      if ((itemType === 'product' || itemType === 'producto') && item.stock_id) {
         try {
-          await db.stock.where('id').equals(item.id).modify(product => {
-            product.stock -= item.quantity;
+          await db.stock.where('id').equals(Number(item.stock_id)).modify(product => {
+            product.stock = Number(product.stock) - quantity;
           });
         } catch (error) {
-          console.error(`Error actualizando el stock local para el producto ${item.id}:`, error);
+          console.error(`Error actualizando el stock local para el producto ${item.stock_id}:`, error);
+        }
+        continue;
+      }
+
+      if (itemType === 'combo' && item.id) {
+        try {
+          const combo = await db.combos.get(Number(item.id));
+          const comboComponents = combo?.combo_items || combo?.items || [];
+          for (const component of comboComponents) {
+            const stockId = component.stock_id || component.stock?.id;
+            if (!stockId) continue;
+            const componentQuantity = Number(component.quantity) * quantity;
+            await db.stock.where('id').equals(Number(stockId)).modify(product => {
+              product.stock = Number(product.stock) - componentQuantity;
+            });
+          }
+        } catch (error) {
+          console.error(`Error actualizando el stock local para el combo ${item.id}:`, error);
         }
       }
-      // Aquí se podría añadir lógica para combos si descuentan stock
     }
     //console.log('📦 Stock local actualizado.');
   }
