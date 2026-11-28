@@ -1,7 +1,8 @@
 import express from "express";
 import multer from 'multer';
-import { verificarSesion } from "../middleware/auth.js";
+import { verificarSesion, verificarSuperAdmin } from "../middleware/auth.js";
 import checkPermission from '../middleware/checkPermission.js';
+import abonoController from '../controllers/abonoController.js';
 
 import {
     // ... (all existing controllers)
@@ -96,6 +97,12 @@ authenticatedRouter.get('/dashboard/top-productos', checkPermission('listar_prod
 authenticatedRouter.get('/dashboard/ventas/semana', checkPermission('listar_ventas_historial'), getSalesWeek);
 authenticatedRouter.get('/dashboard/ventas/mes', checkPermission('listar_ventas_historial'), getSalesMonth);
 authenticatedRouter.get('/dashboard/compras/hoy', checkPermission('ver_vista_compras'), getPurchasesToday);
+
+// --- RUTAS DE ABONO (SOLO SUPER ADMIN) ---
+authenticatedRouter.get('/abono', verificarSuperAdmin, abonoController.getAbono);
+authenticatedRouter.put('/abono/config', verificarSuperAdmin, abonoController.updateConfig);
+authenticatedRouter.post('/abono/pagos', verificarSuperAdmin, abonoController.createPago);
+authenticatedRouter.put('/abono/pagos/:id', verificarSuperAdmin, abonoController.updatePago);
 
 // --- RUTAS DE REPORTES ---
 authenticatedRouter.get('/reports/summary', checkPermission('listar_ventas_historial'), getReportSummary);

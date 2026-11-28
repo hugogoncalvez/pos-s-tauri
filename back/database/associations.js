@@ -27,6 +27,8 @@ import { ComboItem } from '../Models/ComboItemModel.js';
 import UserPermissionModel from '../Models/UserPermissionModel.js';
 import PermissionModel from '../Models/PermissionModel.js';
 import BusinessConfigModel from '../Models/BusinessConfigModel.js';
+import AbonoConfigModel from '../Models/AbonoConfigModel.js';
+import AbonoPagoModel from '../Models/AbonoPagoModel.js';
 
 
 StockCategoryModel.hasMany(StockModel, { foreignKey: 'category_id' });
@@ -199,10 +201,17 @@ ComboItem.belongsTo(StockModel, { foreignKey: 'stock_id', as: 'stock' });
 ProductPresentationsModel.hasMany(ComboItem, { foreignKey: 'component_presentation_id', as: 'combo_component_presentations' });
 ComboItem.belongsTo(ProductPresentationsModel, { foreignKey: 'component_presentation_id', as: 'component_presentation' });
 
+// --- Asociaciones de Abono ---
+
+// AbonoPagos <-> Users (Many-to-One)
+UsuarioModel.hasMany(AbonoPagoModel, { foreignKey: 'registrado_por', as: 'abonos_registrados', onDelete: 'SET NULL', onUpdate: 'CASCADE' });
+AbonoPagoModel.belongsTo(UsuarioModel, { foreignKey: 'registrado_por', as: 'registrado_por_usuario' });
+
 export {
   StockCategoryModel, StockModel, PurchaseModel, PurchasesDetailsModel, UnitModel,
   SaleModel, SaleDetailModel, CustomerModel, PaymentModel, PromotionModel, UsuarioModel,
   CashSessionsModel, AuditLogModel, CustomerPaymentsModel, SupplierModel, RoleModel, SalePaymentModel,
   CashSessionMovementModel, ThemeSettingModel, PendingTicketModel, ComandaModel, ProductPresentationsModel, ProductPromotionsModel,
-  ComboModel, ComboItem, UserPermissionModel, PermissionModel, BusinessConfigModel
+  ComboModel, ComboItem, UserPermissionModel, PermissionModel, BusinessConfigModel,
+  AbonoConfigModel, AbonoPagoModel
 };

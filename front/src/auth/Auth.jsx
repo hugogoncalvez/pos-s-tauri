@@ -58,8 +58,23 @@ const Auth = () => {
 
     if (result.success) {
       //console.log('[DEBUG] Login exitoso en Auth.jsx. Navegando a /.');
+      if (result.abono) {
+        await mostrarHTML({
+          title: 'Aviso de abono',
+          html: `<p>${result.abono.mensaje}</p>`,
+          icon: result.abono.estado === 'ultimo_dia' ? 'warning' : 'info',
+          confirmButtonText: 'Entendido'
+        }, theme);
+      }
       setLoginSuccess(true);
       // navigate('/'); // Comentado temporalmente para depuración
+    } else if (result.blocked) {
+      mostrarHTML({
+        title: 'Acceso bloqueado',
+        html: `<p>${result.error}</p>`,
+        icon: 'error',
+        confirmButtonText: 'Cerrar'
+      }, theme);
     } else {
       mostrarError(result.error || 'Credenciales inválidas o error en el servidor.', theme);
     }

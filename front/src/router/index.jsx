@@ -5,6 +5,7 @@ import App from '../App';
 import Auth from '../auth/Auth';
 import { ProtectedRoute } from './ProtectedRoute';
 import { PublicRoute } from './PublicRoute';
+import { SuperAdminRoute } from './SuperAdminRoute';
 
 // Componentes de las vistas con carga estática (para evitar errores de "Importing a module script failed" en desarrollo)
 import Landing from '../components/Landing';
@@ -28,6 +29,7 @@ import BarcodePrinter from '../components/BarcodePrinter';
 import PaymentMethodSurchargeManager from '../components/PaymentMethodSurchargeManager';
 import SalesHistory from '../components/SalesHistory';
 import BusinessConfig from '../components/BusinessConfig';
+import Abono from '../components/Abono';
 import Unauthorized from './Unauthorized'; // Importar componente de Acceso Denegado
 
 export const router = createBrowserRouter([
@@ -61,6 +63,7 @@ export const router = createBrowserRouter([
       { path: 'combos', element: <ProtectedRoute permission="ver_vista_combos"><ComboManager /></ProtectedRoute> },
       { path: 'barcode-printer', element: <ProtectedRoute permission="ver_vista_impresion_codigos"><BarcodePrinter /></ProtectedRoute> },
       { path: 'gestion-recargos', element: <ProtectedRoute permission="ver_vista_recargos_pagos"><PaymentMethodSurchargeManager /></ProtectedRoute> },
+      { path: 'abono', element: <SuperAdminRoute><Abono /></SuperAdminRoute> },
     ],
   },
   {

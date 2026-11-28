@@ -6,6 +6,7 @@ import UserPermissionModel from '../Models/UserPermissionModel.js';
 import PermissionModel from '../Models/PermissionModel.js';
 import modulePermissions from '../config/modulePermissions.js';
 import { logAudit } from '../middleware/auditMiddleware.js';
+import abonoService from '../services/abonoService.js';
 
 // --- Función Helper para calcular permisos efectivos ---
 async function getEffectivePermissions(rol_id, user_id) {
@@ -83,6 +84,24 @@ const authController = {
                 return res.status(401).json({ error: 'Credenciales inválidas.' });
             }
 
+            const abonoCheck = await abonoService.checkLogin(usuario.id);
+
+            if (!abonoCheck.permitido) {
+                await logAudit({
+                    action: 'ABONO_BLOQUEO_LOGIN',
+                    user_id: usuario.id,
+                    entity_type: 'abono',
+                    entity_id: null,
+                    details: `El usuario ${usuario.username} intentó iniciar sesión con el abono bloqueado. ${abonoCheck.abono?.mensaje || ''}`.trim()
+                }, req);
+
+                return res.status(403).json({
+                    error: abonoCheck.abono?.mensaje || 'Acceso bloqueado por abono impago.',
+                    code: 'ABONO_BLOQUEADO',
+                    abono: abonoCheck.abono || null
+                });
+            }
+
             const permisosEfectivos = await getEffectivePermissions(usuario.rol_id, usuario.id);
 
             req.session.usuario = {
@@ -121,7 +140,8 @@ const authController = {
                 res.status(200).json({
                     message: 'Inicio de sesión exitoso',
                     usuario: req.session.usuario,
-                    sessionID: req.sessionID
+                    sessionID: req.sessionID,
+                    abono: abonoCheck.abono || null
                 });
             });
 

@@ -278,7 +278,7 @@ export const AuthProvider = ({ children }) => {
         setPermisos(data.usuario.permisos || []);
         if (data.sessionID) localStorage.setItem('sessionID', data.sessionID);
         syncService.loadReferenceData(data.usuario.id);
-        return { success: true, usuario: data.usuario };
+        return { success: true, usuario: data.usuario, abono: data.abono || null };
       } catch (err) {
         error(`[AuthContext] ❌ Error en login: ${err.message}`);
         setIsAuthenticated(false);
@@ -287,6 +287,14 @@ export const AuthProvider = ({ children }) => {
         // 401 = credenciales inválidas (el backend lo informa); sin response = red/servidor caído
         if (err.response?.status === 401) {
           return { success: false, error: err.response?.data?.error || err.response?.data?.message || 'Usuario o contraseña incorrectos.' };
+        }
+        if (err.response?.status === 403 && err.response?.data?.code === 'ABONO_BLOQUEADO') {
+          return {
+            success: false,
+            blocked: true,
+            error: err.response?.data?.error || 'Acceso bloqueado por abono impago.',
+            abono: err.response?.data?.abono || null
+          };
         }
         if (!err.response) {
           return { success: false, error: 'Error de red: no se pudo conectar con el servidor.' };

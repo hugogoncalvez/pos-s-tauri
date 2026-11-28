@@ -10,8 +10,9 @@ import SalesStatsSection from '../styledComponents/dashboard/SalesStatsSection.j
 import TablesSection from '../styledComponents/dashboard/TablesSection.jsx'; // Importar el componente de sección
 
 // Importar iconos
-import { MonetizationOn, ShoppingCart, People, Store, TrendingUp, Home, Assessment, Policy, CalendarMonth, DateRange, CalendarToday, ArrowUpward, ArrowDownward, TrendingFlat, UploadFile, ColorLens as ColorLensIcon, LocalOffer as LocalOfferIcon, Extension as ExtensionIcon, Print as PrintIcon, CreditCard as CreditCardIcon, Business as BusinessIcon } from '@mui/icons-material';
+import { MonetizationOn, ShoppingCart, People, Store, TrendingUp, Home, Assessment, Policy, CalendarMonth, DateRange, CalendarToday, ArrowUpward, ArrowDownward, TrendingFlat, UploadFile, ColorLens as ColorLensIcon, LocalOffer as LocalOfferIcon, Extension as ExtensionIcon, Print as PrintIcon, CreditCard as CreditCardIcon, Business as BusinessIcon, AttachMoney as AttachMoneyIcon } from '@mui/icons-material';
 import { usePermissions } from '../hooks/usePermissions';
+import { useAuth } from '../context/AuthContext';
 import NovedadesSection from '../styledComponents/dashboard/NovedadesSection.jsx';
 
 const drawerWidth = 'clamp(180px, 18vw, 220px)';
@@ -27,6 +28,7 @@ const drawerWidth = 'clamp(180px, 18vw, 220px)';
 // --- Barra Lateral del Dashboard ---
 const DashboardSidebar = () => {
   const { tienePermiso } = usePermissions();
+  const { usuario } = useAuth();
   const theme = useTheme(); // Importar y usar useTheme
 
   return (
@@ -125,6 +127,28 @@ const DashboardSidebar = () => {
                   justifyContent: 'center',
                 }}><People sx={{ color: theme.palette.text.primary, fontSize: 'clamp(1.25rem, 2vw, 1.5rem)' }} /></ListItemIcon>
                 <ListItemText primary="Usuarios" sx={{ fontSize: 'clamp(0.875rem, 1.5vw, 1rem)' }} />
+              </ListItemButton>
+            </ListItem>
+          )}
+          {Number(usuario?.id) === 1 && (
+            <ListItem disablePadding component={RouterLink} to="/abono" sx={{ color: theme.palette.text.primary }}>
+              <ListItemButton sx={{
+                '&:hover .MuiListItemIcon-root': {
+                  transform: 'rotate(12deg) scale(1.1)',
+                  transition: 'transform 0.3s ease',
+                }
+              }}>
+                <ListItemIcon sx={{
+                  mr: 1,
+                  p: 1.5,
+                  borderRadius: '16px',
+                  background: `linear-gradient(135deg, ${theme.palette.primary.main}20, ${theme.palette.secondary.main}20)`,
+                  border: `1px solid ${theme.palette.primary.main}30`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}><AttachMoneyIcon sx={{ color: theme.palette.text.primary, fontSize: 'clamp(1.25rem, 2vw, 1.5rem)' }} /></ListItemIcon>
+                <ListItemText primary="Abono" sx={{ fontSize: 'clamp(0.875rem, 1.5vw, 1rem)' }} />
               </ListItemButton>
             </ListItem>
           )}

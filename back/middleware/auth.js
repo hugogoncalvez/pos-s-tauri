@@ -59,6 +59,17 @@ export const verificarPermiso = (permisosRequeridos) => {
     };
 };
 
+export const verificarSuperAdmin = (req, res, next) => {
+    const superAdminId = parseInt(process.env.SUPERADMIN_USER_ID || '1', 10);
+    const usuarioId = Number(req.session?.usuario?.id);
+
+    if (usuarioId === (Number.isNaN(superAdminId) ? 1 : superAdminId)) {
+        return next();
+    }
+
+    return res.status(403).json({ error: 'Acceso exclusivo del administrador del sistema.' });
+};
+
 export const verificarPermisoFlexible = (permisoRequerido, customCondition) => {
     return async (req, res, next) => {
         try {
