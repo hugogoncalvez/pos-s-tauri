@@ -3,6 +3,7 @@ import 'moment/locale/es';
 
 import Swal from 'sweetalert2';
 import { attachPrintLifecycle } from './printLifecycle';
+import { buildReportHeader, reportHeaderStyles } from './printReportHeader';
 
 export const printDailyCutReport = (report, { formatCurrency, businessConfig }) => {
     if (!report) {
@@ -15,6 +16,16 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }) 
     const { date, cashier, totals, salesByPaymentMethod, salesByCategory, sessions } = report;
 
     const formattedDate = moment(date).format('DD [de] MMMM [de] YYYY');
+
+    const reportHeader = buildReportHeader({
+        businessConfig,
+        title: 'Corte de Caja',
+        meta: [
+            { label: 'Fecha del Corte', value: formattedDate },
+            { label: 'Cajero', value: cashier || 'N/A' },
+            { label: 'Generado', value: moment().format('DD/MM/YYYY HH:mm') }
+        ]
+    });
 
     let salesByPaymentMethodHtml = '';
     for (const method in salesByPaymentMethod) {
@@ -70,84 +81,64 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }) 
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>Reporte de Corte de Caja - ${formattedDate}</title>
             <style>
+                @page { size: A4 portrait; margin: 0; }
                 body {
-                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                    margin: 20px;
-                    color: #333;
-                    line-height: 1.6;
+                    font-family: 'Segoe UI', Arial, sans-serif;
+                    margin: 0;
+                    padding: 15px;
+                    color: #1f2933;
+                    line-height: 1.5;
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
                 }
                 .container {
                     max-width: 800px;
                     margin: 0 auto;
                     background: #fff;
-                    padding: 30px;
-                    border-radius: 8px;
-                    box-shadow: 0 0 15px rgba(0, 0, 0, 0.05);
+                    padding: 20px;
+                    border: 1px solid #e5e7eb;
                 }
-                .header {
-                    text-align: center;
-                    margin-bottom: 30px;
-                    border-bottom: 2px solid #0056b3;
-                    padding-bottom: 20px;
-                }
-                .company-logo { max-height: 110px; max-width: 260px; margin-bottom: 10px; border-radius: 8px; object-fit: contain; }
-                .company-name { font-size: 24px; font-weight: bold; color: #333; margin-bottom: 5px; }
-                .company-info { font-size: 14px; color: #666; margin-bottom: 15px; }
-                h1, h2, h3 {
-                    color: #0056b3;
-                    border-bottom: 2px solid #e0e0e0;
-                    padding-bottom: 10px;
-                    margin-top: 25px;
-                }
-                h1 {
-                    text-align: center;
-                    color: #004085;
-                    font-size: 28px;
-                    margin-top: 10px;
-                    border-bottom: none;
+                ${reportHeaderStyles()}
+                h2, h3 {
+                    color: #1f2933;
+                    border-bottom: 1px solid #e5e7eb;
+                    padding-bottom: 8px;
+                    margin-top: 18px;
+                    margin-bottom: 10px;
                 }
                 h2 {
-                    font-size: 22px;
-                    color: #0056b3;
-                }
-                .header-info {
-                    text-align: center;
-                    margin-bottom: 20px;
-                    font-size: 14px;
-                    color: #555;
-                    background: #f8f9fa;
-                    padding: 10px;
-                    border-radius: 4px;
+                    font-size: 18px;
+                    color: #c2410c;
                 }
                 .info-grid {
                     display: grid;
                     grid-template-columns: 1fr 1fr;
                     gap: 10px;
-                    margin-bottom: 15px;
+                    margin-bottom: 12px;
                 }
                 .info-row {
                     display: flex;
                     justify-content: space-between;
-                    padding: 5px 0;
-                    border-bottom: 1px dotted #eee;
+                    padding: 4px 0;
+                    border-bottom: 1px dotted #e5e7eb;
                 }
                 .info-row:last-child {
                     border-bottom: none;
                 }
                 .label {
                     font-weight: 600;
-                    color: #555;
+                    color: #4b5563;
                 }
                 .value {
                     font-weight: 600;
-                    color: #333;
+                    color: #1f2933;
                 }
                 .total-row {
-                    font-size: 18px;
+                    font-size: 16px;
                     font-weight: bold;
-                    padding: 10px 0;
-                    border-top: 2px solid #e0e0e0;
-                    margin-top: 15px;
+                    padding: 8px 0;
+                    border-top: 2px solid #e5e7eb;
+                    margin-top: 10px;
                 }
                 .positive {
                     color: #28a745;
@@ -156,14 +147,14 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }) 
                     color: #dc3545;
                 }
                 .section {
-                    margin-bottom: 20px;
-                    padding: 15px;
-                    background-color: #f9f9f9;
+                    margin-bottom: 16px;
+                    padding: 12px;
+                    background-color: #f9fafb;
                     border-radius: 5px;
-                    border: 1px solid #e0e0e0;
+                    border: 1px solid #e5e7eb;
                 }
                 .session-card {
-                    border: 1px solid #ddd;
+                    border: 1px solid #e5e7eb;
                     border-radius: 5px;
                     padding: 10px;
                     margin-bottom: 10px;
@@ -172,6 +163,7 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }) 
                 @media print {
                     body {
                         margin: 0;
+                        padding: 15px;
                     }
                     .container {
                         box-shadow: none;
@@ -179,33 +171,18 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }) 
                         padding: 15px;
                         border: 1px solid #eee;
                     }
-                    h1 {
-                        font-size: 24px;
-                    }
                     h2 {
                         font-size: 18px;
                     }
                     .info-grid {
-                        grid-template-columns: 1fr;
+                        grid-template-columns: 1fr 1fr;
                     }
                 }
             </style>
         </head>
         <body>
             <div class="container">
-                <div class="header">
-                    ${businessConfig?.logo ? `<img src="${businessConfig.logo}" class="company-logo">` : ''}
-                    <div class="company-name">${businessConfig?.name || 'Sistema POS'}</div>
-                    <div class="company-info">
-                        ${businessConfig?.address ? `${businessConfig.address}<br>` : ''}
-                        ${businessConfig?.phone || businessConfig?.email ? `${businessConfig.phone ? `Tel: ${businessConfig.phone}` : ''} ${businessConfig.email ? `| Email: ${businessConfig.email}` : ''}` : ''}
-                    </div>
-                </div>
-
-                <h1>Reporte de Corte de Caja</h1>
-                <div class="header-info">
-                    Fecha del Corte: ${formattedDate} | Cajero Responsable: ${cashier}
-                </div>
+                ${reportHeader}
 
                 <div class="section">
                     <h2>Entradas de Efectivo</h2>
@@ -258,10 +235,6 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }) 
                 </div>
 
                 ${sessionsDetailHtml}
-
-                <div class="footer-info">
-                    <p>Reporte generado el ${moment().format('DD/MM/YYYY HH:mm')}</p>
-                </div>
             </div>
         </body>
         </html>

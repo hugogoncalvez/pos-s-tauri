@@ -46,8 +46,8 @@ export const printSupplierQuote = (quote, businessConfig = {}) => {
     const rows = (quote.details || []).map(detail => `
         <tr>
             <td class="detalle">${escapeHtml(detail.detalle || '')}</td>
-            <td class="center">${escapeHtml(formatQuantity(detail.cantidad))}</td>
             <td class="center">${escapeHtml(detail.unidad || '')}</td>
+            <td class="center">${escapeHtml(formatQuantity(detail.cantidad))}</td>
             ${hasPrices ? `<td class="right">${detail.precio_unitario === null || detail.precio_unitario === undefined ? '—' : `$ ${escapeHtml(formatMoney(detail.precio_unitario))}`}</td>` : ''}
             ${hasPrices ? `<td class="right">${detail.importe === null || detail.importe === undefined ? '—' : `$ ${escapeHtml(formatMoney(detail.importe))}`}</td>` : ''}
         </tr>`).join('');
@@ -71,7 +71,7 @@ export const printSupplierQuote = (quote, businessConfig = {}) => {
             .sheet { width: 100%; max-width: 190mm; margin: 0 auto; padding: 16mm 14mm 18mm; }
             .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
             .brand-name { font-size: 30px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; line-height: 1.1; }
-            .brand-logo { max-height: 110px; max-width: 240px; object-fit: contain; }
+            .brand-logo { max-height: 137.5px; max-width: 300px; object-fit: contain; }
             .brand-meta { margin-top: 6px; font-size: 10px; line-height: 1.6; color: #4b5563; }
             .doc { text-align: right; }
             .doc-title { font-size: 17px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; color: #0f766e; }
@@ -86,7 +86,8 @@ export const printSupplierQuote = (quote, businessConfig = {}) => {
             table.items tbody tr:nth-child(even) { background: #fafafa; }
             table.items td.center { text-align: center; }
             table.items td.right { text-align: right; }
-            table.items td.detalle { text-align: center; font-weight: 500; }
+            table.items td.detalle { text-align: left; font-weight: 500; }
+            table.items thead th.detalle { text-align: left; }
             .total { margin-top: 16px; display: flex; justify-content: flex-end; gap: 30px; font-size: 13px; }
             .total strong { font-size: 16px; color: #0f766e; }
             .notes { margin-top: 18px; font-size: 9px; color: #6b7280; white-space: pre-wrap; }
@@ -119,9 +120,9 @@ export const printSupplierQuote = (quote, businessConfig = {}) => {
             <table class="items">
                 <thead>
                     <tr>
-                        <th>DETALLE</th>
-                        <th style="width: 14%">CANTIDAD</th>
+                        <th class="detalle">DETALLE</th>
                         <th style="width: 12%">UNIDAD</th>
+                        <th style="width: 14%">CANTIDAD</th>
                         ${hasPrices ? '<th style="width: 16%">PRECIO UNIT.</th><th style="width: 16%">IMPORTE</th>' : ''}
                     </tr>
                 </thead>

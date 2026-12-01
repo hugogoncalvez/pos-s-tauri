@@ -21,6 +21,7 @@ import { StyledButton } from '../styledComponents/ui/StyledButton';
 import { StyledTextField } from '../styledComponents/ui/StyledTextField';
 import ProfitReportSkeleton from '../styledComponents/skeletons/ProfitReportSkeleton';
 import { attachPrintLifecycle } from '../functions/printLifecycle';
+import { buildReportHeader, reportHeaderStyles } from '../functions/printReportHeader';
 
 function ProfitReport() {
     const theme = useTheme();
@@ -84,75 +85,58 @@ function ProfitReport() {
                 profit: parseFloat(item.totalProfit || 0)
             }));
 
+            const periodLabel = `${moment(filters.startDate).format('DD/MM/YYYY')} - ${moment(filters.endDate).format('DD/MM/YYYY')}`;
+            const reportHeader = buildReportHeader({
+                businessConfig,
+                title: 'Márgenes de Ganancia',
+                meta: [
+                    { label: 'Período', value: periodLabel },
+                    { label: 'Tipo', value: 'Márgenes de Ganancia' },
+                    { label: 'Generado', value: currentDate }
+                ]
+            });
+
             let htmlContent = `
             <html>
             <head>
                 <title>Reporte de Márgenes de Ganancia</title>
                 <meta charset="UTF-8">
                 <style>
-                    /* CSS content remains the same */
                     * {
                         margin: 0;
                         padding: 0;
                         box-sizing: border-box;
                     }
-                    body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 20px; color: #333; background: #fff; line-height: 1.4; }
+                    body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 15px; color: #1f2933; background: #fff; line-height: 1.4; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
                     .report-container { max-width: 1000px; margin: 0 auto; background: #fff; }
-                    .report-header { background: #f8f9fa; color: #333; padding: 30px; text-align: center; margin-bottom: 30px; border-radius: 8px; border: 2px solid #28a745; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
-                    .company-info { margin-bottom: 20px; }
-                    .company-logo { max-height: 110px; max-width: 260px; margin-bottom: 10px; border-radius: 8px; object-fit: contain; }
-                    .company-name { font-size: 32px; font-weight: bold; margin-bottom: 8px; color: #28a745; }
-                    .company-details { font-size: 14px; color: #666; margin-bottom: 20px; }
-                    .report-title { font-size: 28px; font-weight: bold; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 2px; color: #333; }
-                    .report-period { font-size: 16px; color: #666; margin-bottom: 5px; }
-                    .generated-date { font-size: 12px; color: #999; }
-                    .filters-summary { background: #f8f9fa; padding: 20px; border-radius: 8px; margin-bottom: 25px; border-left: 4px solid #28a745; }
-                    .filters-title { font-size: 18px; font-weight: bold; margin-bottom: 15px; color: #333; }
-                    .filter-item { display: inline-block; background: white; padding: 8px 12px; margin: 4px; border-radius: 20px; border: 1px solid #ddd; font-size: 12px; color: #555; }
-                    .summary-section { background: #f8f9fa; color: #333; padding: 25px; border-radius: 8px; margin-bottom: 30px; text-align: center; border: 2px solid #28a745; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-                    .summary-title { font-size: 20px; margin-bottom: 10px; color: #666; }
-                    .summary-amount { font-size: 36px; font-weight: bold; color: ${totalProfit >= 0 ? '#28a745' : '#dc3545'}; }
-                    .table-container { background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.1); margin-bottom: 30px; }
+                    ${reportHeaderStyles()}
+                    .summary-section { background: #f9fafb; color: #1f2933; padding: 18px 20px; border-radius: 6px; margin-bottom: 20px; text-align: center; border: 1px solid #e5e7eb; }
+                    .summary-title { font-size: 16px; margin-bottom: 6px; color: #4b5563; }
+                    .summary-amount { font-size: 30px; font-weight: bold; color: ${totalProfit >= 0 ? '#28a745' : '#dc3545'}; }
+                    .table-container { background: white; border-radius: 6px; overflow: hidden; border: 1px solid #e5e7eb; margin-bottom: 20px; }
                     table { width: 100%; border-collapse: collapse; font-size: 11px; }
-                    thead { background: #f8f9fa; border-bottom: 2px solid #28a745; }
-                    th { color: #333; padding: 15px 8px; text-align: left; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #ddd; }
-                    td { padding: 12px 8px; border-bottom: 1px solid #eee; vertical-align: middle; }
-                    tbody tr:nth-child(even) { background-color: #f8f9fa; }
-                    tbody tr:hover { background-color: #e8f5e9; }
+                    thead { background: #f9fafb; border-bottom: 2px solid #c2410c; }
+                    th { color: #1f2933; padding: 10px 8px; text-align: left; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #e5e7eb; }
+                    td { padding: 9px 8px; border-bottom: 1px solid #f1f3f5; vertical-align: middle; }
+                    tbody tr:nth-child(even) { background-color: #f9fafb; }
                     .text-center { text-align: center; } .text-right { text-align: right; } .text-left { text-align: left; }
                     .profit-positive { color: #28a745; font-weight: bold; }
                     .profit-negative { color: #dc3545; font-weight: bold; }
-                    .total-row { background: #e8f5e9 !important; color: #333; font-weight: bold; font-size: 12px; border-top: 2px solid #28a745; }
-                    .total-row td { border-bottom: none; padding: 15px 8px; }
-                    .statistics-section { display: flex; justify-content: space-around; margin: 30px 0; gap: 20px; }
-                    .stat-card { background: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); border-top: 4px solid #28a745; flex: 1; }
-                    .stat-number { font-size: 24px; font-weight: bold; color: #28a745; margin-bottom: 5px; }
-                    .stat-label { font-size: 12px; color: #666; text-transform: uppercase; letter-spacing: 0.5px; }
-                    .report-footer { background: #f8f9fa; padding: 20px; text-align: center; border-top: 2px dashed #ddd; margin-top: 30px; border-radius: 8px; }
-                    .footer-info { font-size: 11px; color: #666; line-height: 1.4; }
-                    @media print { body { margin: 0; padding: 15px; font-size: 10px; } .report-header, .summary-section, thead, .total-row { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .report-header { background: #f8f9fa !important; border: 1px solid #333 !important; } .summary-section { background: #f8f9fa !important; border: 1px solid #333 !important; } thead { background: #f8f9fa !important; border-bottom: 2px solid #333 !important; } .total-row { background: #f0f0f0 !important; border-top: 2px solid #333 !important; } .no-print { display: none; } table { font-size: 9px; } th { padding: 8px 4px; } td { padding: 6px 4px; } }
+                    .total-row { background: #fff7ed !important; color: #1f2933; font-weight: bold; font-size: 11.5px; border-top: 2px solid #c2410c; }
+                    .total-row td { border-bottom: none; padding: 10px 8px; }
+                    .statistics-section { display: flex; justify-content: space-around; margin: 20px 0; gap: 14px; }
+                    .stat-card { background: white; padding: 14px; border-radius: 6px; text-align: center; box-shadow: none; border: 1px solid #e5e7eb; border-top: 3px solid #c2410c; flex: 1; }
+                    .stat-number { font-size: 22px; font-weight: bold; color: #c2410c; margin-bottom: 3px; }
+                    .stat-label { font-size: 11px; color: #4b5563; text-transform: uppercase; letter-spacing: 0.5px; }
+                    .report-footer { background: #f9fafb; padding: 12px 16px; text-align: center; border-top: 1px solid #e5e7eb; margin-top: 18px; border-radius: 6px; }
+                    .footer-info { font-size: 10.5px; color: #4b5563; line-height: 1.4; }
+                    @media print { body { margin: 0; padding: 15px; font-size: 10px; } .report-meta, .summary-section, thead, .total-row { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .summary-section { background: #f9fafb !important; border: 1px solid #333 !important; } thead { background: #f9fafb !important; border-bottom: 2px solid #c2410c !important; } .total-row { background: #fff7ed !important; border-top: 2px solid #c2410c !important; } .no-print { display: none; } table { font-size: 9px; } th { padding: 8px 4px; } td { padding: 6px 4px; } }
                 </style>
             </head>
             <body>
                 <div class="report-container">
-                    <div class="report-header">
-                        <div class="company-info">
-                            ${businessConfig?.logo ? `<img src="${businessConfig.logo}" class="company-logo">` : ''}
-                            <div class="company-name">${businessConfig?.name || 'Mi Empresa'}</div>
-                            <div class="company-details">
-                                ${businessConfig?.address ? `Dirección: ${businessConfig.address}<br>` : ''}
-                                ${businessConfig?.phone || businessConfig?.email ? `${businessConfig.phone ? `Tel: ${businessConfig.phone}` : ''} ${businessConfig.email ? `| Email: ${businessConfig.email}` : ''}` : ''}
-                            </div>
-                        </div>
-                        <div class="report-title">Reporte de Márgenes de Ganancia</div>
-                        <div class="report-period">Período: ${moment(filters.startDate).format('DD/MM/YYYY')} - ${moment(filters.endDate).format('DD/MM/YYYY')}</div>
-                        <div class="generated-date">Generado el ${currentDate}</div>
-                    </div>
+                    ${reportHeader}
             `;
-
-            htmlContent += '<div class="filters-summary"><div class="filters-title">Filtros Aplicados</div>';
-            htmlContent += `<span class="filter-item">Período: ${moment(filters.startDate).format('DD/MM/YYYY')} - ${moment(filters.endDate).format('DD/MM/YYYY')}</span>`;
-            htmlContent += '<span class="filter-item">Tipo: Márgenes de Ganancia</span></div>';
 
             const formattedTotal = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(totalProfit);
             htmlContent += `<div class="summary-section"><div class="summary-title">Ganancia Total del Período</div><div class="summary-amount">${formattedTotal}</div></div>`;

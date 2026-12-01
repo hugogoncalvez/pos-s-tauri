@@ -106,7 +106,7 @@ export default function DenseAppBar({ connectionStatus = 'online', pendingSyncCo
   };
 
   const goToCashManagement = () => {
-    if (tienePermiso('ver_cajas_admin')) {
+    if (tienePermiso('ver_vista_caja_admin')) {
       navigate('/admin-cajas');
     } else {
       navigate('/mi-caja');
@@ -152,10 +152,15 @@ export default function DenseAppBar({ connectionStatus = 'online', pendingSyncCo
                   src={businessConfig.logo}
                   alt="Logo"
                   sx={{
-                    height: 'clamp(35px, 5vh, 50px)',
+                    height: 'calc(clamp(35px, 5vh, 50px) + 6px)',
                     width: 'auto',
+                    padding: '3px',
+                    backgroundColor: '#fff',
+                    boxSizing: 'border-box',
                     borderRadius: '10px',
                     objectFit: 'contain',
+                    display: 'block',
+                    flexShrink: 0,
                     filter: theme.palette.mode === 'dark' ? 'drop-shadow(0px 0px 4px rgba(255,255,255,0.1))' : 'none'
                   }}
                 />

@@ -1,5 +1,6 @@
 import Swal from 'sweetalert2';
 import { attachPrintLifecycle } from './printLifecycle';
+import { buildReportHeader, reportHeaderStyles } from './printReportHeader';
 
 /**
  * Genera y muestra una ventana de impresión para el reporte de una sesión de caja.
@@ -51,6 +52,19 @@ export const printCashSessionReport = (session, { formatCurrency, formatDate, ge
         ? (Number(session.expected_cash) || 0)
         : openingAmount + cashSales + totalIncome - totalExpense;
 
+    const reportHeader = buildReportHeader({
+        businessConfig,
+        title: 'Cierre de Caja',
+        number: `#${session.id}`,
+        subtitle: `Impreso: ${new Date().toLocaleString('es-AR')}`,
+        meta: [
+            { label: 'Cajero', value: getUserName(session) },
+            { label: 'Estado', value: String(session.status || 'N/A').replace(/_/g, ' ') },
+            { label: 'Apertura', value: formatDate(session.opened_at) },
+            { label: 'Cierre', value: session.verified_at ? formatDate(session.verified_at) : (session.closed_at ? formatDate(session.closed_at) : 'N/A') }
+        ]
+    });
+
     const reportContent = `
         <html>
         <head>
@@ -60,53 +74,43 @@ export const printCashSessionReport = (session, { formatCurrency, formatDate, ge
                     size: A4;
                     margin: 0;
                 }
-                @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap');
                 body { 
-                    font-family: 'Roboto', sans-serif;
+                    font-family: Arial, Helvetica, sans-serif;
                     margin: 0;
                     padding: 15px;
                     background-color: #fff;
-                    color: #333;
+                    color: #1f2933;
                     -webkit-print-color-adjust: exact;
                     color-adjust: exact;
                 }
                 .container {
                     max-width: 800px;
                     margin: auto;
-                    padding: 25px;
+                    padding: 20px;
                     border: 1px solid #dee2e6;
                     background-color: #fff;
                     box-shadow: none;
                 }
-                .header { 
-                    text-align: center; 
-                    margin-bottom: 25px;
-                    border-bottom: 2px solid #e9ecef;
-                    padding-bottom: 20px;
-                }
-                .header h1 { margin: 5px 0; color: #212529; font-size: 1.8em; font-weight: 700; }
-                .header p { margin: 2px 0; color: #6c757d; font-size: 0.9em; }
-                .company-logo { max-height: 110px; max-width: 260px; margin-bottom: 10px; border-radius: 8px; object-fit: contain; }
-                .company-name { font-size: 1.5em; font-weight: 700; color: #212529; margin-bottom: 5px; }
-                .section { margin-bottom: 25px; }
+                ${reportHeaderStyles()}
+                .section { margin-bottom: 20px; }
                 .section h2 {
-                    border-bottom: 1px solid #ced4da;
-                    padding-bottom: 10px;
-                    margin-bottom: 15px;
-                    color: #495057;
-                    font-size: 1.4em;
-                    font-weight: 500;
+                    border-bottom: 1px solid #d1d5db;
+                    padding-bottom: 8px;
+                    margin-bottom: 12px;
+                    color: #1f2933;
+                    font-size: 1.2em;
+                    font-weight: 700;
                 }
                 .info-grid {
                     display: grid;
                     grid-template-columns: 1fr 1fr;
-                    gap: 12px 24px;
+                    gap: 10px 24px;
                 }
                 .info-row { 
                     display: flex; 
                     justify-content: space-between; 
                     align-items: center;
-                    padding: 10px 0;
+                    padding: 8px 0;
                     border-bottom: 1px solid #f1f3f5;
                     font-size: 0.95em;
                 }
@@ -122,26 +126,7 @@ export const printCashSessionReport = (session, { formatCurrency, formatDate, ge
         </head>
         <body>
             <div class="container">
-                <div class="header">
-                    ${businessConfig?.logo ? `<img src="${businessConfig.logo}" class="company-logo">` : ''}
-                    <div class="company-name">${businessConfig?.name || 'Sistema POS'}</div>
-                    ${businessConfig?.address ? `<p>${businessConfig.address}</p>` : ''}
-                    ${businessConfig?.phone || businessConfig?.email ? `<p>${businessConfig.phone ? `Tel: ${businessConfig.phone}` : ''} ${businessConfig.email ? `| Email: ${businessConfig.email}` : ''}</p>` : ''}
-                    <hr class="solid">
-                    <h1>Reporte de Cierre de Caja</h1>
-                    <p>ID de Sesión: #${session.id}</p>
-                    <p>Fecha de Impresión: ${new Date().toLocaleString('es-AR')}</p>
-                </div>
-                
-                <div class="section">
-                    <h2>Detalles de la Sesión</h2>
-                    <div class="info-grid">
-                        <div class="info-row"><span>Cajero:</span> <span>${getUserName(session)}</span></div>
-                        <div class="info-row"><span>Estado:</span> <span>${session.status.replace(/_/g, ' ')}</span></div>
-                        <div class="info-row"><span>Apertura:</span> <span>${formatDate(session.opened_at)}</span></div>
-                        <div class="info-row"><span>Cierre:</span> <span>${session.verified_at ? formatDate(session.verified_at) : (session.closed_at ? formatDate(session.closed_at) : 'N/A')}</span></div>
-                    </div>
-                </div>
+                ${reportHeader}
 
                 ${paymentMethodsHtml}
 

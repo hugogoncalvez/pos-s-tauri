@@ -402,7 +402,7 @@ const CashAdmin = () => {
                         <StyledButton variant="outlined" onClick={() => setCashMovementModalOpen(true)} size="small" startIcon={<CashIcon />} sx={{ mr: 1, padding: '2px 12px' }} disabled={activeSessions.length === 0}>
                             Registrar Movimiento
                         </StyledButton>
-                        {tienePermiso('ver_cajas_admin') && (
+                        {tienePermiso('ver_vista_caja_admin') && (
                             <StyledButton variant="outlined" onClick={() => navigate('/corte-de-caja')} size="small" startIcon={<ReportIcon />} sx={{ mr: 1, padding: '2px 12px' }}>
                                 Corte de Caja
                             </StyledButton>
@@ -484,10 +484,10 @@ const CashAdmin = () => {
                                         <Typography variant="body1" sx={{ mt: 1.5, fontWeight: 'bold' }}>Monto inicial: {formatCurrency(session.opening_amount)}</Typography>
                                     </CardContent>
                                     <CardActions sx={{ p: 1.5, justifyContent: 'flex-end' }}>
-                                        {session.status === 'abierta' && (tienePermiso('ver_cajas_admin') || session.user_id === usuario?.id) && (
+                                        {session.status === 'abierta' && (tienePermiso('accion_cerrar_caja_ajena') || session.user_id === usuario?.id) && (
                                             <StyledButton size="small" color="error" onClick={() => openCloseDialog(session)} startIcon={<CloseIcon />} sx={{ padding: '2px 12px' }}>Cerrar Caja</StyledButton>
                                         )}
-                                        {session.status === 'pendiente_cierre' && tienePermiso('ver_cajas_admin') && (
+                                        {session.status === 'pendiente_cierre' && tienePermiso('accion_cerrar_caja_ajena') && (
                                             <StyledButton size="small" variant="contained" color="secondary" onClick={() => openFinalizeDialog(session)}>Revisar y Cerrar</StyledButton>
                                         )}
                                         <Tooltip title="Ver detalles">
@@ -694,7 +694,7 @@ const CashAdmin = () => {
                                         <IconButton size="small" onClick={() => handleViewDetails(row)}><ViewIcon /></IconButton>
                                     </Tooltip>
                                     <Tooltip title="Imprimir reporte"><IconButton size="small" onClick={() => printCashSessionReport(row, { formatCurrency, formatDate, getUserName, businessConfig })}><PrintIcon /></IconButton></Tooltip>
-                                    {row.status === 'pendiente_cierre' && tienePermiso('ver_cajas_admin') && (
+                                    {row.status === 'pendiente_cierre' && tienePermiso('accion_cerrar_caja_ajena') && (
                                         <Tooltip title="Revisar y Finalizar Cierre"><StyledButton size="small" variant="contained" color="secondary" onClick={() => openFinalizeDialog(row)} sx={{ ml: 1 }}>Revisar</StyledButton></Tooltip>
                                     )}
                                 </>

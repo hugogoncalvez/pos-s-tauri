@@ -28,6 +28,7 @@ import { Api as api } from '../api/api';
 import { debounce } from '../functions/Debounce';
 import { attachPrintLifecycle } from '../functions/printLifecycle';
 import InformesSkeleton from '../styledComponents/skeletons/InformesSkeleton';
+import { buildReportHeader, reportHeaderStyles } from '../functions/printReportHeader';
 
 const Informes = () => {
     const theme = useTheme();
@@ -131,6 +132,22 @@ const Informes = () => {
             const printData = formatDataForTable(fullReport.rows, filters.reportType, products?.data);
             const reportTitle = filters.reportType === 'salesSummary' ? 'Ventas' : 'Compras';
             const currentDate = moment().format('DD/MM/YYYY HH:mm');
+            const periodLabel = `${moment(filters.startDate).format('DD/MM/YYYY')} - ${moment(filters.endDate).format('DD/MM/YYYY')}`;
+            const selectedProduct = filters.productId ? products.find(product => product.id == filters.productId) : null;
+            const selectedSupplier = filters.supplierId ? suppliers?.find(supplier => supplier.id == filters.supplierId) : null;
+            const filterDetails = [
+                filters.productId ? `Producto: ${selectedProduct?.name || 'N/A'}` : '',
+                filters.supplierId ? `Proveedor: ${selectedSupplier?.nombre || 'N/A'}` : ''
+            ].filter(Boolean).join(' · ');
+            const reportHeader = buildReportHeader({
+                businessConfig,
+                title: `Informe de ${reportTitle}`,
+                meta: [
+                    { label: 'Período', value: periodLabel },
+                    { label: 'Tipo', value: reportTitle, ...(filterDetails ? { sub: filterDetails } : {}) },
+                    { label: 'Generado', value: currentDate }
+                ]
+            });
 
             if (fullReport.truncated) {
                 await Swal.fire({
@@ -155,47 +172,36 @@ const Informes = () => {
                 <meta charset="UTF-8">
                 <style>
                     * { margin: 0; padding: 0; box-sizing: border-box; }
-                    body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 20px; color: #333; background: #fff; line-height: 1.4; }
+                    body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 15px; color: #1f2933; background: #fff; line-height: 1.4; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
                     .report-container { max-width: 1200px; margin: 0 auto; background: #fff; }
-                    .report-header { background: #f8f9fa; color: #333; padding: 30px; text-align: center; margin-bottom: 30px; border-radius: 8px; border: 2px solid #667eea; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
-                    .company-info { margin-bottom: 20px; }
-                    .company-name { font-size: 32px; font-weight: bold; margin-bottom: 8px; color: #667eea; }
-                    .company-details { font-size: 14px; color: #666; margin-bottom: 20px; }
-                    .report-title { font-size: 28px; font-weight: bold; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 2px; color: #333; }
-                    .report-period { font-size: 16px; opacity: 0.9; margin-bottom: 5px; }
-                    .generated-date { font-size: 12px; opacity: 0.8; }
-                    .filters-summary { background: #f8f9fa; padding: 20px; border-radius: 8px; margin-bottom: 25px; border-left: 4px solid #667eea; }
-                    .filters-title { font-size: 18px; font-weight: bold; margin-bottom: 15px; color: #333; }
-                    .filter-item { display: inline-block; background: white; padding: 8px 12px; margin: 4px; border-radius: 20px; border: 1px solid #ddd; font-size: 12px; color: #555; }
-                    .summary-section { background: #f8f9fa; color: #333; padding: 25px; border-radius: 8px; margin-bottom: 30px; text-align: center; border: 2px solid #667eea; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-                    .summary-title { font-size: 20px; margin-bottom: 10px; opacity: 0.9; }
-                    .summary-amount { font-size: 36px; font-weight: bold; color: #667eea; }
-                    .table-container { background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.1); margin-bottom: 30px; }
+                    ${reportHeaderStyles()}
+                    .summary-section { background: #f9fafb; color: #1f2933; padding: 18px 20px; border-radius: 6px; margin-bottom: 20px; text-align: center; border: 1px solid #e5e7eb; }
+                    .summary-title { font-size: 16px; margin-bottom: 6px; color: #4b5563; }
+                    .summary-amount { font-size: 30px; font-weight: bold; color: #c2410c; }
+                    .table-container { background: white; border-radius: 6px; overflow: hidden; border: 1px solid #e5e7eb; margin-bottom: 20px; }
                     table { width: 100%; border-collapse: collapse; font-size: 11px; }
-                    thead { background: #f8f9fa; border-bottom: 2px solid #667eea; }
-                    th { color: #333; padding: 15px 8px; text-align: left; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #ddd; }
-                    td { padding: 12px 8px; border-bottom: 1px solid #eee; vertical-align: middle; }
-                    tbody tr:nth-child(even) { background-color: #f8f9fa; }
-                    tbody tr:hover { background-color: #e3f2fd; }
+                    thead { background: #f9fafb; border-bottom: 2px solid #c2410c; }
+                    th { color: #1f2933; padding: 10px 8px; text-align: left; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid #e5e7eb; }
+                    td { padding: 9px 8px; border-bottom: 1px solid #f1f3f5; vertical-align: middle; }
+                    tbody tr:nth-child(even) { background-color: #f9fafb; }
                     .text-center { text-align: center; }
                     .text-right { text-align: right; }
                     .text-left { text-align: left; }
-                    .total-row { background: #e3f2fd !important; color: #333; font-weight: bold; font-size: 12px; border-top: 2px solid #667eea; }
-                    .total-row td { border-bottom: none; padding: 15px 8px; }
-                    .statistics-section { display: flex; justify-content: space-around; margin: 30px 0; gap: 20px; }
-                    .stat-card { background: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); border-top: 4px solid #667eea; flex: 1; }
-                    .stat-number { font-size: 24px; font-weight: bold; color: #667eea; margin-bottom: 5px; }
-                    .stat-label { font-size: 12px; color: #666; text-transform: uppercase; letter-spacing: 0.5px; }
-                    .report-footer { background: #f8f9fa; padding: 20px; text-align: center; border-top: 2px dashed #ddd; margin-top: 30px; border-radius: 8px; }
-                    .footer-info { font-size: 11px; color: #666; line-height: 1.4; }
+                    .total-row { background: #fff7ed !important; color: #1f2933; font-weight: bold; font-size: 11.5px; border-top: 2px solid #c2410c; }
+                    .total-row td { border-bottom: none; padding: 10px 8px; }
+                    .statistics-section { display: flex; justify-content: space-around; margin: 20px 0; gap: 14px; }
+                    .stat-card { background: white; padding: 14px; border-radius: 6px; text-align: center; box-shadow: none; border: 1px solid #e5e7eb; border-top: 3px solid #c2410c; flex: 1; }
+                    .stat-number { font-size: 22px; font-weight: bold; color: #c2410c; margin-bottom: 3px; }
+                    .stat-label { font-size: 11px; color: #4b5563; text-transform: uppercase; letter-spacing: 0.5px; }
+                    .report-footer { background: #f9fafb; padding: 12px 16px; text-align: center; border-top: 1px solid #e5e7eb; margin-top: 18px; border-radius: 6px; }
+                    .footer-info { font-size: 10.5px; color: #4b5563; line-height: 1.4; }
                     .page-break { page-break-before: always; }
                     @media print {
                         body { margin: 0; padding: 15px; font-size: 10px; }
-                        .report-header, .summary-section, thead, .total-row { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-                        .report-header { background: #f8f9fa !important; border: 1px solid #333 !important; }
-                        .summary-section { background: #f8f9fa !important; border: 1px solid #333 !important; }
-                        thead { background: #f8f9fa !important; border-bottom: 2px solid #333 !important; }
-                        .total-row { background: #f0f0f0 !important; border-top: 2px solid #333 !important; }
+                        .report-meta, .summary-section, thead, .total-row { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                        .summary-section { background: #f9fafb !important; border: 1px solid #333 !important; }
+                        thead { background: #f9fafb !important; border-bottom: 2px solid #c2410c !important; }
+                        .total-row { background: #fff7ed !important; border-top: 2px solid #c2410c !important; }
                         .no-print { display: none; }
                         table { font-size: 9px; }
                         th { padding: 8px 4px; }
@@ -205,38 +211,8 @@ const Informes = () => {
             </head>
             <body>
                 <div class="report-container">
-                    <div class="report-header">
-                        <div class="company-info">
-                            ${businessConfig?.logo ? `<img src="${businessConfig.logo}" style="max-width: 260px; max-height: 110px; margin-bottom: 10px; object-fit: contain;" />` : ''}
-                            <div class="company-name">${businessConfig?.name || 'Mi Empresa'}</div>
-                            <div class="company-details">
-                                ${businessConfig?.address ? `Dirección: ${businessConfig.address}<br>` : ''}
-                                ${businessConfig?.phone || businessConfig?.email ? `Tel: ${businessConfig.phone || 'N/A'} | Email: ${businessConfig.email || 'N/A'}` : ''}
-                            </div>
-                        </div>
-                        <div class="report-title">Informe de ${reportTitle}</div>
-                        <div class="report-period">
-                            Período: ${moment(filters.startDate).format('DD/MM/YYYY')} - ${moment(filters.endDate).format('DD/MM/YYYY')}
-                        </div>
-                        <div class="generated-date">Generado el ${currentDate}</div>
-                    </div>
+                    ${reportHeader}
             `;
-
-            htmlContent += '<div class="filters-summary">';
-            htmlContent += '<div class="filters-title">Filtros Aplicados</div>';
-            if (filters.startDate || filters.endDate) {
-                htmlContent += `<span class="filter-item">Período: ${moment(filters.startDate).format('DD/MM/YYYY')} - ${moment(filters.endDate).format('DD/MM/YYYY')}</span>`;
-            }
-            if (filters.productId) {
-                const selectedProduct = products?.products?.find(p => p.id == filters.productId);
-                htmlContent += `<span class="filter-item">Producto: ${selectedProduct?.name || 'N/A'}</span>`;
-            }
-            if (filters.supplierId) {
-                const selectedSupplier = suppliers?.find(s => s.id == filters.supplierId);
-                htmlContent += `<span class="filter-item">Proveedor: ${selectedSupplier?.nombre || 'N/A'}</span>`;
-            }
-            htmlContent += `<span class="filter-item">Tipo: ${reportTitle}</span>`;
-            htmlContent += '</div>';
 
             if (summaryData?.total) {
                 const formattedTotal = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(summaryData.total);

@@ -457,8 +457,11 @@ const Landing = () => {
                                     src={businessConfig.logo}
                                     alt="Logo Empresa"
                                     sx={{
-                                        height: 'clamp(60px, 12vh, 90px)',
+                                        height: 'calc(clamp(60px, 12vh, 90px) + 8px)',
                                         width: 'auto',
+                                        padding: '4px',
+                                        backgroundColor: '#fff',
+                                        boxSizing: 'border-box',
                                         borderRadius: '16px',
                                         objectFit: 'contain',
                                         boxShadow: theme.shadows[3],

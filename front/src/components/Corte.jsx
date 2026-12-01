@@ -113,7 +113,7 @@ const Corte = () => {
                     <Grid container spacing={2} justifyContent="center" alignItems="center">
                         <Grid sx={{ width: 'clamp(280px, 30%, 350px)' }}>
                             <StyledDatePicker
-                                label="Fecha del Reporte"
+                                label="Fecha de apertura de Caja"
                                 value={filters.date ? moment(filters.date) : null}
                                 onChange={(newValue) => {
                                     handleFilterChange({ target: { name: 'date', value: newValue ? newValue.format('YYYY-MM-DD') : '' } });

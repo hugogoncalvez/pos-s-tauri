@@ -181,14 +181,20 @@ const QuotesManager = () => {
 
     const handlePrint = async (quote) => {
         if (!tienePermiso('accion_imprimir_presupuesto')) return;
+        Swal.close();
         try {
-            mostrarCarga('Preparando impresión...', theme);
-            const fullQuote = quote.details ? quote : await fetchQuote(quote.id);
+            let fullQuote = quote;
+            if (!quote.details) {
+                mostrarCarga('Preparando impresión...', theme);
+                try {
+                    fullQuote = await fetchQuote(quote.id);
+                } finally {
+                    Swal.close();
+                }
+            }
             printQuote({ quote: fullQuote, businessConfig });
         } catch (error) {
             mostrarError(error.response?.data?.message || error.message || 'No se pudo preparar la impresión.', theme);
-        } finally {
-            Swal.close();
         }
     };
 
