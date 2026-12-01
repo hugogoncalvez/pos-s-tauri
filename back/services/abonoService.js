@@ -3,6 +3,7 @@ import AbonoConfigModel from '../Models/AbonoConfigModel.js';
 import AbonoPagoModel from '../Models/AbonoPagoModel.js';
 
 const TIMEZONE = 'America/Argentina/Buenos_Aires';
+const PERIODO_INICIO = process.env.ABONO_PERIODO_INICIO || '2026-12';
 
 const getSuperAdminId = () => {
     const id = parseInt(process.env.SUPERADMIN_USER_ID || '1', 10);
@@ -17,6 +18,10 @@ const getToday = () => new Intl.DateTimeFormat('en-CA', {
 }).format(new Date());
 
 const getPeriodoActual = () => getToday().slice(0, 7);
+
+const getPeriodoControl = (periodoActual = getPeriodoActual()) => (
+    periodoActual < PERIODO_INICIO ? PERIODO_INICIO : periodoActual
+);
 
 const getDueDate = (periodo, dia) => `${periodo}-${String(dia).padStart(2, '0')}`;
 
@@ -50,8 +55,7 @@ const getConfig = async () => {
     return config;
 };
 
-const ensurePeriodoActual = async (config) => {
-    const periodo = getPeriodoActual();
+const ensurePeriodo = async (config, periodo) => {
     const [pago] = await AbonoPagoModel.findOrCreate({
         where: { periodo },
         defaults: {
@@ -66,13 +70,16 @@ const ensurePeriodoActual = async (config) => {
 
 const getEstado = async (config) => {
     const today = getToday();
-    const periodoActual = getPeriodoActual();
-    const actual = await ensurePeriodoActual(config);
+    const periodoControl = getPeriodoControl();
+    const actual = await ensurePeriodo(config, periodoControl);
 
     const pendiente = await AbonoPagoModel.findOne({
         where: {
             pagado: false,
-            periodo: { [Op.lte]: periodoActual }
+            periodo: {
+                [Op.gte]: PERIODO_INICIO,
+                [Op.lte]: periodoControl
+            }
         },
         order: [['periodo', 'ASC']]
     });
@@ -137,6 +144,7 @@ const getAbono = async () => {
 
     return {
         config: config.toJSON(),
+        periodoInicio: PERIODO_INICIO,
         estado,
         pagos: pagos.map((pago) => pago.toJSON())
     };
@@ -144,6 +152,8 @@ const getAbono = async () => {
 
 const updateConfig = async (data) => {
     const config = await getConfig();
+    const previousMonto = Number(config.monto_mensual);
+    const previousDia = Number(config.dia_vencimiento);
     const updates = {};
 
     if (data.cliente_nombre !== undefined) {
@@ -169,6 +179,27 @@ const updateConfig = async (data) => {
     }
 
     await config.update(updates);
+
+    const periodoControl = getPeriodoControl();
+    const actual = await AbonoPagoModel.findOne({ where: { periodo: periodoControl } });
+
+    if (actual && !actual.pagado) {
+        const cambios = {};
+
+        if (updates.monto_mensual !== undefined && Number(actual.monto) === previousMonto) {
+            cambios.monto = updates.monto_mensual;
+        }
+
+        if (updates.dia_vencimiento !== undefined
+            && actual.fecha_vencimiento === getDueDate(periodoControl, previousDia)) {
+            cambios.fecha_vencimiento = getDueDate(periodoControl, updates.dia_vencimiento);
+        }
+
+        if (Object.keys(cambios).length > 0) {
+            await actual.update(cambios);
+        }
+    }
+
     return config;
 };
 
@@ -176,6 +207,10 @@ const createPago = async (data) => {
     const periodo = String(data.periodo || '').trim();
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodo)) {
         throw new Error('El período debe tener el formato YYYY-MM.');
+    }
+
+    if (periodo < PERIODO_INICIO) {
+        throw new Error(`El control del abono comienza en el período ${PERIODO_INICIO}.`);
     }
 
     const existing = await AbonoPagoModel.findOne({ where: { periodo } });
@@ -264,5 +299,7 @@ export default {
     checkLogin,
     getToday,
     getPeriodoActual,
+    getPeriodoControl,
+    PERIODO_INICIO,
     diffDays
 };

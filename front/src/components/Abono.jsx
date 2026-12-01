@@ -207,8 +207,10 @@ const Abono = () => {
   };
 
   const abrirCrearModal = () => {
+    const nextPeriodo = getNextPeriodo();
+    const periodoInicio = data?.periodoInicio || '2026-12';
     setCrearForm({
-      periodo: getNextPeriodo(),
+      periodo: nextPeriodo < periodoInicio ? periodoInicio : nextPeriodo,
       monto: data?.config?.monto_mensual ?? '',
       notas: '',
     });
@@ -319,6 +321,7 @@ const Abono = () => {
             color={data.config.bloqueo_activo ? 'error' : 'default'}
             variant="outlined"
           />
+          <Chip label={`Control desde ${data.periodoInicio}`} variant="outlined" />
         </Box>
 
         <Divider sx={{ mb: 2 }} />
@@ -583,7 +586,7 @@ const Abono = () => {
                 value={crearForm.periodo}
                 onChange={(e) => setCrearForm((prev) => ({ ...prev, periodo: e.target.value }))}
                 placeholder="YYYY-MM"
-                helperText="Ejemplo: 2026-12"
+                helperText={`Control desde ${data.periodoInicio}. Ejemplo: 2026-12`}
               />
             </Grid>
             <Grid item xs={12} sm={6}>
