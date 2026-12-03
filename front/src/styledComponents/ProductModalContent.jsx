@@ -101,7 +101,8 @@ export const ProductModalContent = React.memo(({
     const [barcodeWarning, setBarcodeWarning] = useState('');
     const [barcodeSuccess, setBarcodeSuccess] = useState('');
     const [productModalError, setProductModalError] = useState('');
-    const [productModalSuccess, setProductModalSuccess] = useState('');
+    const [productionError, setProductionError] = useState('');
+    const [productionSuccess, setProductionSuccess] = useState('');
     const [isBarcodeValidated, setIsBarcodeValidated] = useState(true);
 
     // --- Estados para la gestión de presentaciones ---
@@ -118,6 +119,12 @@ export const ProductModalContent = React.memo(({
     const [produceQuantity, setProduceQuantity] = useState('');
     const [isProducing, setIsProducing] = useState(false);
     const isComposite = values?.product_type === 'composite';
+    const isSellable = values?.is_sellable === undefined || values?.is_sellable === null
+        ? true
+        : (values.is_sellable === true || Number(values.is_sellable) === 1);
+    const isPurchasable = values?.is_purchasable === undefined || values?.is_purchasable === null
+        ? true
+        : (values.is_purchasable === true || Number(values.is_purchasable) === 1);
 
     // --- Queries de datos ---
     const { data: categoriesData, isLoading: isLoadingCategories } = UseQueryWithCache('categories', '/category', true, 0, { keepPreviousData: true });
@@ -607,15 +614,16 @@ export const ProductModalContent = React.memo(({
         }
 
         setIsProducing(true);
-        setProductModalError('');
+        setProductionError('');
+        setProductionSuccess('');
         try {
             const { data } = await Api.post(`/stock/${product.id}/produce`, { quantity });
             setValues(prev => ({ ...prev, stock: data.stock, cost: data.cost }));
-            setProductModalSuccess(`Producción registrada. Stock actual: ${formatRecipeQuantity(data.stock)}.`);
+            setProductionSuccess(`Producción registrada. Stock actual: ${formatRecipeQuantity(data.stock)}.`);
             setProduceQuantity('');
             if (onProduced) onProduced();
         } catch (error) {
-            setProductModalError(error.response?.data?.message || 'Error al registrar la producción.');
+            setProductionError(error.response?.data?.message || 'Error al registrar la producción.');
         } finally {
             setIsProducing(false);
         }
@@ -682,10 +690,20 @@ export const ProductModalContent = React.memo(({
             ...values,
             product_type: isCompositeProduct ? 'composite' : 'simple',
             stock_mode: isCompositeProduct && values?.stock_mode === 'derived' ? 'derived' : 'stocked',
+            price: isSellable ? values?.price : (values?.price === '' || values?.price === undefined ? null : values.price),
+            cost: values?.cost === '' || values?.cost === undefined ? null : values.cost,
+            tipo_venta: values?.tipo_venta || (isSellable ? '' : 'unitario'),
             presentations: isCompositeProduct ? [] : presentations,
             components: isCompositeProduct ? components : []
         };
-        const camposRequeridos = { name: finalValues.name, stock: finalValues.stock, category_id: finalValues.category_id, units_id: finalValues.units_id, price: finalValues.price, tipo_venta: finalValues.tipo_venta, min_stock: finalValues.min_stock };
+        const camposRequeridos = {
+            name: finalValues.name,
+            stock: finalValues.stock,
+            category_id: finalValues.category_id,
+            units_id: finalValues.units_id,
+            min_stock: finalValues.min_stock,
+            ...(isSellable ? { price: finalValues.price, tipo_venta: finalValues.tipo_venta } : {})
+        };
         const camposValidos = Object.values(camposRequeridos).every(campo => campo !== undefined && campo !== null && !validator.isEmpty(campo.toString(), { ignore_whitespace: true }));
 
         if (!camposValidos) {
@@ -694,7 +712,7 @@ export const ProductModalContent = React.memo(({
         }
 
         onSaveProduct(finalValues);
-    }, [barcodeError, isCheckingBarcode, values, presentations, components, onSaveProduct, isBarcodeValidated]);
+    }, [barcodeError, isCheckingBarcode, values, presentations, components, onSaveProduct, isBarcodeValidated, isSellable]);
 
     useEffect(() => {
         if (product) {
@@ -713,7 +731,8 @@ export const ProductModalContent = React.memo(({
         setBarcodeError('');
         setBarcodeWarning('');
         setProductModalError('');
-        setProductModalSuccess('');
+        setProductionError('');
+        setProductionSuccess('');
         resetPresentationForm();
         resetComponentForm();
         setEditingPresentationIndex(null);
@@ -733,13 +752,6 @@ export const ProductModalContent = React.memo(({
             barcodeInputRef.current.focus();
         }
     }, [barcodeInputRef]);
-
-    useEffect(() => {
-        if (productModalSuccess) {
-            const timer = setTimeout(() => setProductModalSuccess(''), 1500);
-            return () => clearTimeout(timer);
-        }
-    }, [productModalSuccess]);
 
     const presentationsColumns = useMemo(() => [
         { id: 'name', label: 'Nombre', align: 'left' },
@@ -826,6 +838,62 @@ export const ProductModalContent = React.memo(({
                             onClear={() => handleLocalInputChange({ target: { name: 'description', value: '' } })}
                         />
                     </Box>
+                    <Paper
+                        variant="outlined"
+                        sx={{
+                            gridColumn: '1 / -1',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            columnGap: 2,
+                            px: 2,
+                            py: 0.5
+                        }}
+                    >
+                        <Typography variant="subtitle2" color="text.secondary">
+                            Tipo y disponibilidad
+                        </Typography>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={isSellable}
+                                    onChange={(e) => handleLocalInputChange({ target: { name: 'is_sellable', value: e.target.checked } })}
+                                />
+                            }
+                            label='Disponible para venta'
+                        />
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={isPurchasable}
+                                    onChange={(e) => handleLocalInputChange({ target: { name: 'is_purchasable', value: e.target.checked } })}
+                                />
+                            }
+                            label='Disponible para compra'
+                        />
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={isComposite}
+                                    onChange={(e) => {
+                                        const composite = e.target.checked;
+                                        setValues(prev => ({
+                                            ...prev,
+                                            product_type: composite ? 'composite' : 'simple',
+                                            stock_mode: 'stocked'
+                                        }));
+                                        setProductModalError('');
+                                    }}
+                                />
+                            }
+                            label='Producto compuesto (con receta)'
+                        />
+                    </Paper>
+                    {!isSellable && (
+                        <Alert severity="info" sx={{ gridColumn: '1 / -1' }}>
+                            Marcado como insumo: no aparecerá en Ventas ni requiere precio de venta. Se puede usar en recetas{isPurchasable ? ' y compras' : ''}.
+                        </Alert>
+                    )}
                     <StyledAutocomplete
                         options={Array.isArray(categoriesData) ? categoriesData : []}
                         getOptionLabel={(option) => {
@@ -889,22 +957,24 @@ export const ProductModalContent = React.memo(({
                         required
                         onClear={() => handleLocalInputChange({ target: { name: 'stock', value: '' } })}
                     />
-                    <Autocomplete
-                        options={tipoVentaOptions}
-                        getOptionLabel={(option) => option.label}
-                        value={tipoVentaOptions.find(option => option.value === values?.tipo_venta) || null}
-                        onChange={(event, newValue) => handleLocalInputChange({ target: { name: 'tipo_venta', value: newValue ? newValue.value : '' } })}
-                        isOptionEqualToValue={(option, value) => option.value === value.value}
-                        renderInput={(params) => (
-                            <TextFieldWithClear
-                                {...params}
-                                label="Tipo de Venta"
-                                name='tipo_venta'
-                                required
-                                onClear={() => handleLocalInputChange({ target: { name: 'tipo_venta', value: '' } })}
-                            />
-                        )}
-                    />
+                    {isSellable && (
+                        <Autocomplete
+                            options={tipoVentaOptions}
+                            getOptionLabel={(option) => option.label}
+                            value={tipoVentaOptions.find(option => option.value === values?.tipo_venta) || null}
+                            onChange={(event, newValue) => handleLocalInputChange({ target: { name: 'tipo_venta', value: newValue ? newValue.value : '' } })}
+                            isOptionEqualToValue={(option, value) => option.value === value.value}
+                            renderInput={(params) => (
+                                <TextFieldWithClear
+                                    {...params}
+                                    label="Tipo de Venta"
+                                    name='tipo_venta'
+                                    required
+                                    onClear={() => handleLocalInputChange({ target: { name: 'tipo_venta', value: '' } })}
+                                />
+                            )}
+                        />
+                    )}
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
                         <FormControlLabel
                             control={
@@ -985,23 +1055,24 @@ export const ProductModalContent = React.memo(({
                         )}
                     />
                     <TextFieldWithClear
-                        label='Precio de Compra'
+                        label='Precio de Compra (opcional)'
                         name='cost'
                         type='number'
                         value={values?.cost || ''}
                         onChange={handleLocalInputChange}
-                        required
                         onClear={() => handleLocalInputChange({ target: { name: 'cost', value: '' } })}
                     />
-                    <TextFieldWithClear
-                        label='Precio de Venta'
-                        name='price'
-                        type='number'
-                        value={values?.price || ''}
-                        onChange={handleLocalInputChange}
-                        required
-                        onClear={() => handleLocalInputChange({ target: { name: 'price', value: '' } })}
-                    />
+                    {isSellable && (
+                        <TextFieldWithClear
+                            label='Precio de Venta'
+                            name='price'
+                            type='number'
+                            value={values?.price || ''}
+                            onChange={handleLocalInputChange}
+                            required
+                            onClear={() => handleLocalInputChange({ target: { name: 'price', value: '' } })}
+                        />
+                    )}
                     <TextFieldWithClear
                         label='Stock mínimo'
                         name='min_stock'
@@ -1011,51 +1082,6 @@ export const ProductModalContent = React.memo(({
                         required
                         onClear={() => handleLocalInputChange({ target: { name: 'min_stock', value: '' } })}
                     />
-                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                        <FormControlLabel
-                            control={
-                                <Checkbox
-                                    checked={isComposite}
-                                    onChange={(e) => {
-                                        const composite = e.target.checked;
-                                        setValues(prev => ({
-                                            ...prev,
-                                            product_type: composite ? 'composite' : 'simple',
-                                            stock_mode: 'stocked'
-                                        }));
-                                        setProductModalError('');
-                                    }}
-                                />
-                            }
-                            label='Producto compuesto (con receta)'
-                        />
-                    </Box>
-                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                        <FormControlLabel
-                            control={
-                                <Checkbox
-                                    checked={values?.is_sellable === undefined || values?.is_sellable === null
-                                        ? true
-                                        : (values.is_sellable === true || Number(values.is_sellable) === 1)}
-                                    onChange={(e) => handleLocalInputChange({ target: { name: 'is_sellable', value: e.target.checked } })}
-                                />
-                            }
-                            label='Disponible para venta'
-                        />
-                    </Box>
-                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                        <FormControlLabel
-                            control={
-                                <Checkbox
-                                    checked={values?.is_purchasable === undefined || values?.is_purchasable === null
-                                        ? true
-                                        : (values.is_purchasable === true || Number(values.is_purchasable) === 1)}
-                                    onChange={(e) => handleLocalInputChange({ target: { name: 'is_purchasable', value: e.target.checked } })}
-                                />
-                            }
-                            label='Disponible para compra'
-                        />
-                    </Box>
                     {isComposite && (
                         <TextFieldWithClear
                             label='Costo extra por unidad'
@@ -1073,7 +1099,7 @@ export const ProductModalContent = React.memo(({
                     )}
                 </Box>
 
-                {!isComposite && (
+                {!isComposite && isSellable && (
                     <>
                         <Divider sx={{ my: 3 }} />
 
@@ -1286,8 +1312,16 @@ export const ProductModalContent = React.memo(({
                                         name='produce_quantity'
                                         type='number'
                                         value={produceQuantity}
-                                        onChange={(e) => setProduceQuantity(e.target.value)}
-                                        onClear={() => setProduceQuantity('')}
+                                        onChange={(e) => {
+                                            setProduceQuantity(e.target.value);
+                                            setProductionError('');
+                                            setProductionSuccess('');
+                                        }}
+                                        onClear={() => {
+                                            setProduceQuantity('');
+                                            setProductionError('');
+                                            setProductionSuccess('');
+                                        }}
                                     />
                                     <StyledButton
                                         variant="contained"
@@ -1297,6 +1331,12 @@ export const ProductModalContent = React.memo(({
                                         {isProducing ? <CircularProgress size={24} color="inherit" /> : 'Producir'}
                                     </StyledButton>
                                 </Box>
+                                {productionError && (
+                                    <Alert severity="error" sx={{ mt: 2 }}>{productionError}</Alert>
+                                )}
+                                {productionSuccess && (
+                                    <Alert severity="success" sx={{ mt: 2 }}>{productionSuccess}</Alert>
+                                )}
                             </>
                         )}
                     </>
