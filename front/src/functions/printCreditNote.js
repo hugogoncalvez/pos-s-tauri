@@ -233,7 +233,7 @@ export const printCreditNote = (creditNote, businessConfig = null) => {
         <tbody>
             ${details.map(d => `
                 <tr>
-                    <td><strong>${escapeHtml(d.product_name || d.stock?.name || 'Producto')}</strong></td>
+                    <td><strong>${escapeHtml(d.product_name || d.stock?.name || 'Producto')}${d.is_refill ? ' — Refill' : ''}</strong></td>
                     <td class="text-center">${escapeHtml(formatQuantity(d.quantity))} ${escapeHtml(d.unit_name || '')}</td>
                     <td class="text-right">${escapeHtml(formatPrice(d.price))}</td>
                     <td class="text-right">${escapeHtml(formatPrice(d.line_total))}</td>

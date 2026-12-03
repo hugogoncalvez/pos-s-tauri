@@ -82,7 +82,11 @@ export const getSaleReturnableItems = async (req, res) => {
                 already_returned_quantity: returnedQty,
                 available_quantity: availableQty,
                 unit_price: roundMoney(unitPrice),
-                current_stock: detail.stock ? Number(detail.stock.stock) : null
+                current_stock: detail.stock ? Number(detail.stock.stock) : null,
+                is_refill: Boolean(detail.is_refill),
+                refill_component_id: detail.refill_component_id || null,
+                refill_component_name: detail.refill_component_name || null,
+                refill_quantity: Number(detail.refill_quantity) || 0
             };
         });
 
@@ -147,7 +151,7 @@ export const createCreditNote = async (req, res) => {
         const saleDetailsMap = new Map((sale.sale_details || []).map(d => [Number(d.id), d]));
         const creditNoteDetailsToCreate = [];
         let totalCreditNote = 0;
-        const stockIncrements = [];
+        const stockChanges = new Map();
 
         for (const item of items) {
             const saleDetail = saleDetailsMap.get(Number(item.sale_detail_id));
@@ -173,6 +177,11 @@ export const createCreditNote = async (req, res) => {
             totalCreditNote += lineTotal;
 
             const reingresa = item.reingresa_stock !== false; // por defecto true
+            const isRefill = Boolean(saleDetail.is_refill);
+            const soldRefillQuantity = Number(saleDetail.refill_quantity) || 0;
+            const refillQuantity = isRefill
+                ? Number(((soldRefillQuantity * returnQty) / purchasedQty).toFixed(3))
+                : 0;
 
             creditNoteDetailsToCreate.push({
                 sale_detail_id: saleDetail.id,
@@ -182,11 +191,24 @@ export const createCreditNote = async (req, res) => {
                 line_total: lineTotal,
                 product_name: saleDetail.product_name,
                 unit_name: saleDetail.unit_name || 'Un.',
-                reingresa_stock: reingresa
+                reingresa_stock: reingresa,
+                is_refill: isRefill,
+                refill_component_id: isRefill ? (saleDetail.refill_component_id || null) : null,
+                refill_component_name: isRefill ? (saleDetail.refill_component_name || null) : null,
+                refill_quantity: isRefill ? refillQuantity : null
             });
 
             if (reingresa && saleDetail.stock_id) {
-                stockIncrements.push({ stock_id: saleDetail.stock_id, qty: returnQty });
+                stockChanges.set(
+                    saleDetail.stock_id,
+                    (stockChanges.get(saleDetail.stock_id) || 0) + returnQty
+                );
+            }
+            if (reingresa && isRefill && saleDetail.refill_component_id && refillQuantity > 0) {
+                stockChanges.set(
+                    saleDetail.refill_component_id,
+                    (stockChanges.get(saleDetail.refill_component_id) || 0) - refillQuantity
+                );
             }
         }
 
@@ -231,13 +253,22 @@ export const createCreditNote = async (req, res) => {
             { transaction }
         );
 
-        // Incrementar stock físico de los productos devueltos
-        for (const inc of stockIncrements) {
-            await StockModel.increment('stock', {
-                by: inc.qty,
-                where: { id: inc.stock_id },
-                transaction
-            });
+        // Ajustar stock físico de productos y envases devueltos
+        for (const [stockId, quantity] of stockChanges.entries()) {
+            if (quantity === 0) continue;
+            if (quantity > 0) {
+                await StockModel.increment('stock', {
+                    by: quantity,
+                    where: { id: stockId },
+                    transaction
+                });
+            } else {
+                await StockModel.decrement('stock', {
+                    by: Math.abs(quantity),
+                    where: { id: stockId },
+                    transaction
+                });
+            }
         }
 
         // Ajustar deuda y saldo a favor del cliente
@@ -279,7 +310,7 @@ export const createCreditNote = async (req, res) => {
                 saldo_a_favor_agregado: creditAdded,
                 nuevo_saldo_a_favor: roundMoney(currentBalance + creditAdded)
             },
-            details: `Se emitió la Nota de Crédito ${getCreditNoteNumber(creditNote)} por $${totalCreditNote} al cliente ${customer.name} (Venta #${sale.id}). Se reingresaron ${stockIncrements.length} productos al stock. Saldo a favor acreditado: $${creditAdded}.`
+            details: `Se emitió la Nota de Crédito ${getCreditNoteNumber(creditNote)} por $${totalCreditNote} al cliente ${customer.name} (Venta #${sale.id}). Se reingresaron ${creditNoteDetailsToCreate.filter(detail => detail.reingresa_stock).length} productos al stock. Saldo a favor acreditado: $${creditAdded}.`
         }, req, transaction);
 
         await transaction.commit();

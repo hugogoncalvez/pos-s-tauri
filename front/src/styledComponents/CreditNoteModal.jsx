@@ -275,6 +275,11 @@ export const CreditNoteModal = ({ open, onClose, saleId, onSuccess }) => {
                                                                 ({item.presentation_name})
                                                             </Typography>
                                                         )}
+                                                        {item.is_refill && (
+                                                            <Typography variant="caption" sx={{ display: 'block', color: 'info.main' }}>
+                                                                {`Refill — ${item.refill_component_name || 'envase'}: ${Number(((item.refill_quantity || 0) / (item.purchased_quantity || 1) * qty).toFixed(3))} ${row.reingresa_stock !== false ? 'al stock' : '(no reingresa stock)'}`}
+                                                            </Typography>
+                                                        )}
                                                     </TableCell>
                                                     <TableCell align="center">
                                                         {item.purchased_quantity} {item.unit_name}

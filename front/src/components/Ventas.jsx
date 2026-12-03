@@ -5,7 +5,7 @@ import Grid from '@mui/material/Grid';
 import Typography from '@mui/material/Typography';
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
 import ClearIcon from '@mui/icons-material/Clear';
-import { IconButton, InputAdornment, Tooltip, CircularProgress, Box, Paper, Alert, Chip, Avatar } from '@mui/material';
+import { IconButton, InputAdornment, Tooltip, CircularProgress, Box, Paper, Alert, Chip, Avatar, Checkbox } from '@mui/material';
 import Storefront from '@mui/icons-material/Storefront';
 import { StyledButton } from '../styledComponents/ui/StyledButton';
 import { StyledTextField } from '../styledComponents/ui/StyledTextField';
@@ -739,6 +739,9 @@ const Ventas = () => {
         product_name: item.is_manual_entry ? item.name : null,
         force_sale: item.force_sale || false,
         is_manual_entry: item.is_manual_entry || false,
+        is_refill: item.is_refill === true,
+        refill_component_id: item.is_refill ? (item.refill_component_id || null) : null,
+        refill_quantity: item.is_refill ? (item.quantity_for_stock_deduction || item.quantity) : null,
         type: item.type
       }))
     };
@@ -813,7 +816,9 @@ const Ventas = () => {
         cost: item.cost,
         presentation_quantity: item.presentation_id ? item.quantity : null,
         unit_name: item.unitName || item.unit_name || null,
-        line_total: item.cost
+        line_total: item.cost,
+        is_refill: item.is_refill === true,
+        refill_component_name: item.refill_component_name || null
       })),
       sale_payments: paymentOption === 'single'
         ? [{ payment: { method: selectedSinglePaymentType?.method || selectedSinglePaymentType?.nombre || 'Efectivo' }, amount: totalFinal }]
@@ -1478,6 +1483,11 @@ const Ventas = () => {
     }
 
     const isCombo = editingItem?.type === 'combo';
+    const editingRefill = Boolean(editingItem?.is_refill);
+    if (editingRefill && !Number.isInteger(parseFloat(quantityPerUnits))) {
+      mostrarError('La cantidad de un refill debe ser entera para reingresar envases.', theme);
+      return;
+    }
 
     let itemToAdd = {
       temp_id: editingItem?.temp_id || Date.now() + Math.random(),
@@ -1494,7 +1504,39 @@ const Ventas = () => {
       category_id: category_id || null,
       units_id: units_id || null,
       is_manual_entry: isCombo ? false : !stock_id,
+      base_price: editingItem?.base_price ?? null,
+      refill_price: editingItem?.refill_price ?? null,
+      refill_component_id: editingItem?.refill_component_id ?? null,
+      refill_component_name: editingItem?.refill_component_name ?? null,
+      is_refill_available: editingItem?.is_refill_available ?? false,
+      is_refill: editingRefill,
     };
+
+    const refillSourceProduct = stock?.products?.find(product => (
+      Number(product.id) === Number(itemToAdd.stock_id)
+    ));
+    if (refillSourceProduct && itemToAdd.type === 'product') {
+      const refillComponent = (refillSourceProduct.components || []).find(component => (
+        Number(component.component_stock_id ?? component.component?.id) === Number(refillSourceProduct.refill_component_id)
+      ));
+      itemToAdd.base_price = itemToAdd.base_price ?? Number(refillSourceProduct.price);
+      itemToAdd.refill_price = itemToAdd.refill_price ?? (
+        refillSourceProduct.refill_price === null || refillSourceProduct.refill_price === undefined
+          ? null
+          : Number(refillSourceProduct.refill_price)
+      );
+      itemToAdd.refill_component_id = itemToAdd.refill_component_id || refillSourceProduct.refill_component_id || null;
+      itemToAdd.refill_component_name = itemToAdd.refill_component_name || refillComponent?.component?.name || null;
+      itemToAdd.is_refill_available = itemToAdd.is_refill_available || Boolean(
+        refillSourceProduct.product_type === 'composite'
+        && refillSourceProduct.refill_component_id
+        && refillSourceProduct.refill_price !== null
+        && refillSourceProduct.refill_price !== undefined
+      );
+    }
+    if (editingRefill && Number(editingItem?.stock_id) !== Number(itemToAdd.stock_id)) {
+      itemToAdd.is_refill = false;
+    }
 
     const isPresentation = itemToAdd.presentation_id !== undefined && itemToAdd.presentation_id !== null;
 
@@ -1523,6 +1565,9 @@ const Ventas = () => {
       }
       // For base products, 'price' from the form is unit price.
       itemToAdd.price = parseFloat(price) || 0; // Unit price
+      if (!itemToAdd.is_refill) {
+        itemToAdd.base_price = itemToAdd.price;
+      }
       itemToAdd.cost = itemToAdd.quantity * itemToAdd.price; // Total cost
       itemToAdd.quantity_for_stock_deduction = itemToAdd.quantity; // Same as display quantity
     }
@@ -1767,7 +1812,11 @@ const Ventas = () => {
       mostrarError(`${product.name} requiere una cantidad entera.`, theme);
       return;
     }
-    const existingItemIndex = tempTable.findIndex(item => item.stock_id === product.id && item.type === 'product');
+    const existingItemIndex = tempTable.findIndex(item => (
+      item.stock_id === product.id
+      && item.type === 'product'
+      && !item.is_refill
+    ));
 
     if (existingItemIndex !== -1) {
       setTempTable(prevTable => {
@@ -1783,17 +1832,33 @@ const Ventas = () => {
         return updatedTable;
       });
     } else {
+      const refillComponent = (product.components || []).find(component => (
+        Number(component.component_stock_id ?? component.component?.id) === Number(product.refill_component_id)
+      ));
       const itemToAdd = {
         temp_id: Date.now() + Math.random(),
         stock_id: product.id,
         quantity: quantity,
-        price: product.price,
+        price: Number(product.price),
+        base_price: Number(product.price),
+        refill_price: product.refill_price === null || product.refill_price === undefined
+          ? null
+          : Number(product.refill_price),
+        refill_component_id: product.refill_component_id || null,
+        refill_component_name: refillComponent?.component?.name || null,
+        is_refill: false,
+        is_refill_available: Boolean(
+          product.product_type === 'composite'
+          && product.refill_component_id
+          && product.refill_price !== null
+          && product.refill_price !== undefined
+        ),
         name: product.name,
         description: product.description,
         category_id: product.category_id,
         units_id: product.units_id,
         unitName: product.unitName,
-        cost: quantity * parseFloat(product.price),
+        cost: quantity * Number(product.price),
         force_sale: forceSale,
         quantity_for_stock_deduction: quantity,
         type: 'product'
@@ -2136,6 +2201,32 @@ const Ventas = () => {
 
 
 
+  const toggleRefill = useCallback((tempId, checked) => {
+    const target = tempTable.find(item => item.temp_id === tempId);
+    if (!target || target.type !== 'product' || !target.is_refill_available) return;
+
+    const product = stock?.products?.find(p => Number(p.id) === Number(target.stock_id));
+    const basePrice = Number(target.base_price ?? product?.price ?? target.price);
+    const unitPrice = checked ? Number(target.refill_price) : basePrice;
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      mostrarError('El producto no tiene un precio refill válido.', theme);
+      return;
+    }
+    const quantity = Number(target.quantity) || 0;
+
+    setTempTable(prevTable => prevTable.map(item => (
+      item.temp_id === tempId
+        ? {
+          ...item,
+          is_refill: checked,
+          base_price: Number.isFinite(basePrice) ? basePrice : item.base_price,
+          price: unitPrice,
+          cost: quantity * unitPrice
+        }
+        : item
+    )));
+  }, [stock, tempTable, theme]);
+
   const columns = useMemo(() => [
     {
       id: 'name',
@@ -2144,6 +2235,11 @@ const Ventas = () => {
       valueGetter: ({ row }) => (
         <Box>
           <Typography>{row.name}</Typography>
+          {row.is_refill && (
+            <Typography variant="caption" sx={{ display: 'block', color: 'info.main', fontWeight: 'bold' }}>
+              Refill — trae envase
+            </Typography>
+          )}
           {row.promotion && (
             <Typography variant="caption" color="success.main">
               {row.promotion.name}
@@ -2167,6 +2263,23 @@ const Ventas = () => {
         // Si el número es un entero, muéstralo sin decimales.
         // Si es un decimal (ej. producto pesable), muéstralo con 3 decimales.
         return num % 1 === 0 ? num : num.toFixed(3);
+      },
+    },
+    {
+      id: 'refill',
+      label: 'Trae envase',
+      align: 'center',
+      valueGetter: ({ row }) => {
+        if (!row.is_refill_available || !Number.isInteger(Number(row.quantity))) return null;
+        return (
+          <Tooltip title={row.is_refill ? 'El cliente trae el envase: precio sin envase' : 'Cobrar con envase'}>
+            <Checkbox
+              size='small'
+              checked={Boolean(row.is_refill)}
+              onChange={(event) => toggleRefill(row.temp_id, event.target.checked)}
+            />
+          </Tooltip>
+        );
       },
     },
     {
@@ -2200,7 +2313,7 @@ const Ventas = () => {
         </Box>
       ),
     },
-  ], [tempTable]); // Depend on tempTable to have access to the full array for index finding
+  ], [tempTable, toggleRefill]); // Depend on tempTable to have access to the full array for index finding
 
   const debouncedSetSearchTerm = useCallback(
     debounce((newValue) => {

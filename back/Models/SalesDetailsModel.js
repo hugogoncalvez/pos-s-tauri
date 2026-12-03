@@ -91,6 +91,36 @@ const SalesDetailsModel = db.define('sale_detail', {
         type: DataTypes.DECIMAL(12, 2),
         allowNull: true,
         comment: 'Importe total de la línea'
+    },
+    is_refill: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+        comment: 'Indica si el cliente trajo el envase y se reingresó el insumo refill'
+    },
+    refill_component_id: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+        references: {
+            model: StocksModel,
+            key: 'id',
+        },
+        comment: 'Insumo reingresado por refill'
+    },
+    refill_component_name: {
+        type: DataTypes.STRING,
+        allowNull: true,
+        comment: 'Nombre del insumo refill al momento de la venta'
+    },
+    refill_quantity: {
+        type: DataTypes.DECIMAL(10, 3),
+        allowNull: true,
+        comment: 'Cantidad total del insumo refill reingresada'
+    },
+    refill_unit_cost: {
+        type: DataTypes.DECIMAL(12, 4),
+        allowNull: true,
+        comment: 'Costo unitario del insumo refill al momento de la venta'
     }
 }, {
     timestamps: true,

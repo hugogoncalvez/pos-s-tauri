@@ -46,6 +46,23 @@ const CreditNoteDetailModel = db.define('credit_note_detail', {
         type: DataTypes.BOOLEAN,
         allowNull: false,
         defaultValue: true
+    },
+    is_refill: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
+    refill_component_id: {
+        type: DataTypes.INTEGER,
+        allowNull: true
+    },
+    refill_component_name: {
+        type: DataTypes.STRING,
+        allowNull: true
+    },
+    refill_quantity: {
+        type: DataTypes.DECIMAL(10, 3),
+        allowNull: true
     }
 }, {
     timestamps: true,

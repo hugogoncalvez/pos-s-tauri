@@ -52,6 +52,18 @@ const StocksModel = db.define('stock', {
         allowNull: false,
         defaultValue: 0
     },
+    refill_component_id: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+        references: {
+            model: 'stocks',
+            key: 'id'
+        }
+    },
+    refill_price: {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: true
+    },
 }, {
     timestamps: true,
     tableName: 'stocks',

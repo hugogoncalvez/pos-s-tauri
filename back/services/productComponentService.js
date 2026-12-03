@@ -111,6 +111,52 @@ export const validateRecipeComponents = async ({
     return { components: normalized, stockById };
 };
 
+export const normalizeRefillConfiguration = ({
+    productType,
+    refillComponentId,
+    refillPrice,
+    components
+}) => {
+    if (productType !== 'composite') {
+        return { refill_component_id: null, refill_price: null };
+    }
+
+    const rawComponentId = refillComponentId;
+    const hasComponent = rawComponentId !== undefined
+        && rawComponentId !== null
+        && String(rawComponentId).trim() !== '';
+
+    if (!hasComponent) {
+        return { refill_component_id: null, refill_price: null };
+    }
+
+    const componentId = Number(rawComponentId);
+    if (!Number.isInteger(componentId) || componentId <= 0) {
+        throw new RecipeValidationError('El insumo refill seleccionado no es válido.');
+    }
+
+    const componentIds = new Set(
+        (components || []).map(component => Number(component.component_stock_id))
+    );
+    if (!componentIds.has(componentId)) {
+        throw new RecipeValidationError('El insumo refill debe pertenecer a la receta del producto.');
+    }
+
+    if (refillPrice === undefined || refillPrice === null || String(refillPrice).trim() === '') {
+        throw new RecipeValidationError('El precio refill es obligatorio cuando se selecciona un insumo refill.');
+    }
+
+    const normalizedPrice = Number(refillPrice);
+    if (!Number.isFinite(normalizedPrice) || normalizedPrice < 0) {
+        throw new RecipeValidationError('El precio refill debe ser un número mayor o igual a cero.');
+    }
+
+    return {
+        refill_component_id: componentId,
+        refill_price: roundMoney(normalizedPrice)
+    };
+};
+
 export const replaceRecipe = async ({ parentStockId, components, transaction }) => {
     await ProductComponentModel.destroy({
         where: { parent_stock_id: parentStockId },

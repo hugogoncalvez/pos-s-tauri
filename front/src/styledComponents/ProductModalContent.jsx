@@ -559,6 +559,14 @@ export const ProductModalContent = React.memo(({
         };
 
         if (editingComponentIndex !== null) {
+            const previousComponent = components[editingComponentIndex];
+            if (
+                previousComponent
+                && Number(previousComponent.component_stock_id) !== componentStockId
+                && Number(previousComponent.component_stock_id) === Number(values?.refill_component_id)
+            ) {
+                setValues(prev => ({ ...prev, refill_component_id: '', refill_price: '' }));
+            }
             setComponents(prev => prev.map((component, index) => (
                 index === editingComponentIndex ? { ...component, ...newComponent } : component
             )));
@@ -568,7 +576,7 @@ export const ProductModalContent = React.memo(({
         setEditingComponentIndex(null);
         resetComponentForm();
         setProductModalError('');
-    }, [componentValues, components, componentOptions, editingComponentIndex, resetComponentForm]);
+    }, [componentValues, components, componentOptions, editingComponentIndex, resetComponentForm, setValues, values?.refill_component_id]);
 
     const handleEditComponent = useCallback((index) => {
         const component = components[index];
@@ -582,10 +590,17 @@ export const ProductModalContent = React.memo(({
     }, [components, setComponentValues]);
 
     const handleDeleteComponent = useCallback((index) => {
+        const componentToDelete = components[index];
+        if (
+            componentToDelete
+            && Number(componentToDelete.component_stock_id) === Number(values?.refill_component_id)
+        ) {
+            setValues(prev => ({ ...prev, refill_component_id: '', refill_price: '' }));
+        }
         setComponents(prev => prev.filter((_, componentIndex) => componentIndex !== index));
         setEditingComponentIndex(null);
         resetComponentForm();
-    }, [resetComponentForm]);
+    }, [components, resetComponentForm, setValues, values?.refill_component_id]);
 
     const recipeDirty = useMemo(() => {
         const normalize = (list) => list
@@ -631,6 +646,28 @@ export const ProductModalContent = React.memo(({
 
     const componentColumns = useMemo(() => [
         { id: 'name', label: 'Insumo', align: 'left', valueGetter: ({ row }) => row.component?.name || '' },
+        {
+            id: 'refill',
+            label: 'Refill',
+            align: 'center',
+            valueGetter: ({ row }) => {
+                if (!isSellable) return null;
+                return (
+                    <Tooltip title='Usar este insumo como envase/refill'>
+                        <Checkbox
+                            size='small'
+                            checked={Number(values?.refill_component_id) === Number(row.component_stock_id)}
+                            onChange={(event) => handleLocalInputChange({
+                                target: {
+                                    name: 'refill_component_id',
+                                    value: event.target.checked ? row.component_stock_id : ''
+                                }
+                            })}
+                        />
+                    </Tooltip>
+                );
+            }
+        },
         { id: 'quantity', label: 'Cantidad', align: 'right', valueGetter: ({ row }) => formatRecipeQuantity(row.quantity) },
         { id: 'unit', label: 'Unidad', align: 'left', valueGetter: ({ row }) => getComponentUnitLabel(row.component) },
         { id: 'waste_percent', label: 'Merma %', align: 'right', valueGetter: ({ row }) => `${Number(row.waste_percent) || 0}%` },
@@ -645,7 +682,7 @@ export const ProductModalContent = React.memo(({
             )
         },
         { id: 'actions', label: 'Acciones', align: 'center' },
-    ], [formatCurrency]);
+    ], [formatCurrency, handleLocalInputChange, isSellable, values?.refill_component_id]);
 
     const renderComponentRow = useCallback((row, index) => (
         <StyledTableRow hover role="checkbox" tabIndex={-1} key={row.id || index}>
@@ -686,6 +723,31 @@ export const ProductModalContent = React.memo(({
             return;
         }
 
+        const refillComponentId = values?.refill_component_id
+            ? Number(values.refill_component_id)
+            : null;
+        const usesRefill = Boolean(isCompositeProduct && isSellable && refillComponentId);
+        if (usesRefill) {
+            const refillComponent = components.find(component => (
+                Number(component.component_stock_id) === refillComponentId
+            ));
+            if (!refillComponent) {
+                setProductModalError('El insumo refill debe formar parte de la receta.');
+                return;
+            }
+            const refillPriceValue = values?.refill_price;
+            if (
+                refillPriceValue === undefined
+                || refillPriceValue === null
+                || String(refillPriceValue).trim() === ''
+                || !Number.isFinite(Number(refillPriceValue))
+                || Number(refillPriceValue) < 0
+            ) {
+                setProductModalError('Ingresa un precio refill válido (sin envase).');
+                return;
+            }
+        }
+
         const finalValues = {
             ...values,
             product_type: isCompositeProduct ? 'composite' : 'simple',
@@ -694,7 +756,9 @@ export const ProductModalContent = React.memo(({
             cost: values?.cost === '' || values?.cost === undefined ? null : values.cost,
             tipo_venta: values?.tipo_venta || (isSellable ? '' : 'unitario'),
             presentations: isCompositeProduct ? [] : presentations,
-            components: isCompositeProduct ? components : []
+            components: isCompositeProduct ? components : [],
+            refill_component_id: usesRefill ? refillComponentId : null,
+            refill_price: usesRefill ? Number(values.refill_price) : null
         };
         const camposRequeridos = {
             name: finalValues.name,
@@ -1064,13 +1128,24 @@ export const ProductModalContent = React.memo(({
                     />
                     {isSellable && (
                         <TextFieldWithClear
-                            label='Precio de Venta'
+                            label={isComposite && values?.refill_component_id ? 'Precio de Venta (con envase)' : 'Precio de Venta'}
                             name='price'
                             type='number'
                             value={values?.price || ''}
                             onChange={handleLocalInputChange}
                             required
                             onClear={() => handleLocalInputChange({ target: { name: 'price', value: '' } })}
+                        />
+                    )}
+                    {isComposite && isSellable && values?.refill_component_id && (
+                        <TextFieldWithClear
+                            label='Precio refill (sin envase)'
+                            name='refill_price'
+                            type='number'
+                            value={values?.refill_price ?? ''}
+                            onChange={handleLocalInputChange}
+                            required
+                            onClear={() => handleLocalInputChange({ target: { name: 'refill_price', value: '' } })}
                         />
                     )}
                     <TextFieldWithClear

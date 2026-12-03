@@ -637,6 +637,14 @@ class SyncService {
           await db.stock.where('id').equals(Number(item.stock_id)).modify(product => {
             product.stock = Number(product.stock) - quantity;
           });
+          if (item.is_refill && item.refill_component_id) {
+            const refillQuantity = Number(item.refill_quantity ?? quantity);
+            if (Number.isFinite(refillQuantity) && refillQuantity > 0) {
+              await db.stock.where('id').equals(Number(item.refill_component_id)).modify(product => {
+                product.stock = Number(product.stock) + refillQuantity;
+              });
+            }
+          }
         } catch (error) {
           console.error(`Error actualizando el stock local para el producto ${item.stock_id}:`, error);
         }
