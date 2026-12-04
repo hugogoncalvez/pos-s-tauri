@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import { keepPreviousData } from '@tanstack/react-query';
 import { useTheme } from '@mui/material/styles';
 import { Api } from '../api/api';
 import validator from 'validator';
@@ -137,6 +138,7 @@ const PurchasesManager = () => {
     // --- Refs para manejo de foco ---
     const quantityInputRef = useRef(null);
     const barcodeInputRef = useRef(null); // New ref for barcode input
+    const barcodeRequestIdRef = useRef(0); // Descarta respuestas viejas de búsqueda por código
 
     // --- Estados para la visibilidad de columnas ---
     const [columnVisibility, setColumnVisibility] = useState({
@@ -167,7 +169,7 @@ const PurchasesManager = () => {
         `/stock?limit=100&name=${productSearchTerm}`,
         true,
         0,
-        { keepPreviousData: true } // Mantener datos anteriores mientras se carga
+        { placeholderData: keepPreviousData } // Mantener datos anteriores mientras se carga
     );
     const products = stockData?.products || [];
     const { data: unitsData, isLoading: isLoadingUnits } = UseFetchQuery('units', '/units', true, 0);
@@ -182,10 +184,14 @@ const PurchasesManager = () => {
         ...(filters.stock_id && { stock_id: filters.stock_id }),
     }).toString();
 
+    // Igual que en Stock: conserva la pantalla montada mientras se refresca,
+    // para no perder el foco de los filtros al buscar.
     const { data: purchasesData, isLoading: isLoadingPurchases, refetch: refetchPurchases } = UseFetchQuery(
         ['purchases', purchaseQueryParams],
         `/purchases?${purchaseQueryParams}`,
-        true
+        true,
+        0,
+        { placeholderData: keepPreviousData }
     );
 
     // --- Funcion para imprimir la compra ---
@@ -350,7 +356,7 @@ const PurchasesManager = () => {
                 ...purchase,
                 createdAt: moment.utc(purchase.createdAt).format('YYYY-MM-DD')
             });
-            setTempItems(purchase.details.map(detail => {
+            setTempItems((purchase.details || []).map(detail => {
                 const product = detail.stock; // The backend now sends the necessary stock info
                 const isDetailPesable = product && kilogramoUnitId && product.units_id === kilogramoUnitId && product.tipo_venta === 'pesable';
                 const hasLineTotal = detail.line_total !== null && detail.line_total !== undefined && detail.line_total !== '';
@@ -360,10 +366,10 @@ const PurchasesManager = () => {
 
                 return {
                     stock_id: detail.stock_id,
-                    name: product.name,
-                    description: product.description,
-                    units_id: product.units_id, // Store necessary fields
-                    tipo_venta: product.tipo_venta, // Store necessary fields
+                    name: product?.name || 'Producto eliminado',
+                    description: product?.description || '',
+                    units_id: product?.units_id, // Store necessary fields
+                    tipo_venta: product?.tipo_venta, // Store necessary fields
                     cost: Number.isFinite(lineTotal) ? lineTotal : 0,
                     costPerUnits: detail.cost, // Costo por unidad
                     ...(isDetailPesable ? {
@@ -396,7 +402,7 @@ const PurchasesManager = () => {
 
     const handleShowDetails = (purchase) => {
         setSelectedPurchase(purchase);
-        const formattedDetails = purchase.details.map(detail => {
+        const formattedDetails = (purchase.details || []).map(detail => {
             const hasLineTotal = detail.line_total !== null && detail.line_total !== undefined && detail.line_total !== '';
             const lineTotal = hasLineTotal
                 ? parseFloat(detail.line_total)
@@ -404,8 +410,8 @@ const PurchasesManager = () => {
 
             return {
                 id: detail.id,
-                producto: detail.stock.name,
-                description: detail.stock.description,
+                producto: detail.stock?.name || 'Producto eliminado',
+                description: detail.stock?.description || '',
                 cantidad: detail.quantity,
                 precio: formatCurrency(detail.cost, 3),
                 total: formatCurrency(Number.isFinite(lineTotal) ? lineTotal : 0),
@@ -427,61 +433,63 @@ const PurchasesManager = () => {
         }, () => { }, '¿Estás seguro de eliminar esta compra?', theme); // Pasar onDenied como función vacía y el mensaje
     };
 
+    // Al cambiar de producto se limpian los campos del ítem para no arrastrar
+    // cantidad/costo del producto anterior.
+    const handleProductSelection = useCallback((product) => {
+        barcodeRequestIdRef.current += 1; // Invalida búsquedas por código pendientes
+        setSelectedProduct(product || null);
+        if (!product) {
+            resetItemForm();
+            return;
+        }
+        setItemValues({
+            stock_id: product.id,
+            name: product.name,
+            description: product.description,
+            ...(product.tipo_venta !== 'pesable' ? { quantityPerUnits: 1 } : {}),
+        });
+    }, [resetItemForm, setItemValues]);
+
     const handleBarcodeSearch = useCallback(async (barcode) => {
-        if (!barcode) {
-            setSelectedProduct(null);
-            handleItemInputChange({ target: { name: 'stock_id', value: '' } });
+        const requestId = ++barcodeRequestIdRef.current;
+        const cleanBarcode = typeof barcode === 'string' ? barcode.trim() : '';
+
+        if (!cleanBarcode) {
+            handleProductSelection(null);
             setModalError('');
             return;
         }
 
-        if (validator.isEmpty(barcode)) {
-            setModalError('Por favor, ingrese un código de barras.');
-            setSelectedProduct(null);
-            handleItemInputChange({ target: { name: 'stock_id', value: '' } });
-            return;
-        }
-
         try {
-            const { data: product } = await Api.get(`/stock/barcode/${barcode}`);
+            const { data: product } = await Api.get(`/stock/barcode/${cleanBarcode}`);
+            if (requestId !== barcodeRequestIdRef.current) return; // Llegó una respuesta vieja
 
+            handleProductSelection(product);
+            setModalError('');
             if (product) {
-                setSelectedProduct(product);
-                handleItemInputChange({ target: { name: 'stock_id', value: product.id } });
-                handleItemInputChange({ target: { name: 'name', value: product.name } }); // Pre-fill name
-                handleItemInputChange({ target: { name: 'description', value: product.description } }); // Pre-fill description
-
-                // For non-pesable products, pre-fill quantity and cost if available
-                if (product.tipo_venta !== 'pesable') {
-                    handleItemInputChange({ target: { name: 'quantityPerUnits', value: 1 } }); // Default to 1 unit
-                } else {
-                    // For pesable products, clear quantity fields and focus on quantity input
-                    handleItemInputChange({ target: { name: 'quantity', value: '' } });
-                    handleItemInputChange({ target: { name: 'cost', value: '' } });
-                }
-                setModalError('');
                 setProductSearchTerm(product.name); // Update search term to ensure product is in options
                 // Focus on the quantity input field (assuming it exists and is correctly referenced)
                 if (quantityInputRef.current) {
                     quantityInputRef.current.focus();
                 }
-            } else {
-                setModalError('Producto no encontrado con este código de barras. Por favor, agregue el producto en el módulo de Stock.');
-                setSelectedProduct(null);
-                handleItemInputChange({ target: { name: 'stock_id', value: '' } });
             }
         } catch (error) {
+            if (requestId !== barcodeRequestIdRef.current) return; // Llegó una respuesta vieja
             console.error('Error al buscar producto por código de barras:', error);
-            setModalError('Error al buscar producto: ' + (error.response?.data?.message || 'Error desconocido'));
-            setSelectedProduct(null);
-            handleItemInputChange({ target: { name: 'stock_id', value: '' } });
+            handleProductSelection(null);
+            if (error.response?.status === 404) {
+                setModalError('Producto no encontrado con este código de barras. Por favor, agregue el producto en el módulo de Stock.');
+            } else {
+                setModalError('Error al buscar producto: ' + (error.response?.data?.message || 'Error desconocido'));
+            }
         }
-    }, [barcodeInput, handleItemInputChange, quantityInputRef]); // Added barcodeInput to dependencies
+    }, [handleProductSelection, quantityInputRef]);
 
     const debouncedSearchRef = useRef(debounce((barcode) => handleBarcodeSearch(barcode), 750));
 
     const handleBarcodeInputChange = useCallback((e) => {
         const newBarcode = e.target.value;
+        barcodeRequestIdRef.current += 1; // Invalida cualquier búsqueda en curso
         setBarcodeInput(newBarcode);
         debouncedSearchRef.current(newBarcode); // Call the debounced function from useRef
     }, [debouncedSearchRef]);
@@ -547,6 +555,7 @@ const PurchasesManager = () => {
         const item = tempItems[index];
         setEditingItemIndex(index);
         setItemValues(item);
+        setBarcodeInput('');
 
         // Re-construct the product object from the item itself,
         // which now contains all necessary info.
@@ -562,6 +571,13 @@ const PurchasesManager = () => {
 
     const handleDeleteItem = (index) => {
         setTempItems(tempItems.filter((_, i) => i !== index));
+        if (editingItemIndex === index) {
+            setEditingItemIndex(null);
+            resetItemForm();
+            setSelectedProduct(null);
+        } else if (editingItemIndex !== null && editingItemIndex > index) {
+            setEditingItemIndex(editingItemIndex - 1);
+        }
     };
 
     const handleSavePurchase = async () => {
@@ -634,7 +650,9 @@ const PurchasesManager = () => {
     };
 
     // --- Columnas y formato ---
-    const allColumns = useMemo(() => [
+    // Sin useMemo: los handlers capturan estado que se actualiza (p. ej. unidades
+    // cargadas), y una lista memorizada con [] dejaría closures viejos.
+    const allColumns = [
         { id: 'createdAt', label: 'Fecha', align: 'center', valueGetter: ({ row }) => moment.utc(row.createdAt).format('DD/MM/YYYY') },
         { id: 'factura', label: 'Nota / Factura', align: 'center' },
         { id: 'supplier', label: 'Proveedor', align: 'center' },
@@ -660,7 +678,7 @@ const PurchasesManager = () => {
                 </>
             )
         },
-    ], []);
+    ];
 
     const itemsColumns = [
         { id: 'name', label: 'Producto', align: 'center' },
@@ -677,7 +695,7 @@ const PurchasesManager = () => {
         { id: 'total', label: 'Total', align: 'right' },
     ];
 
-    const visibleColumns = useMemo(() => allColumns.filter(col => columnVisibility[col.id]), [allColumns, columnVisibility]);
+    const visibleColumns = allColumns.filter(col => columnVisibility[col.id]);
 
     const formatCurrency = (value, decimals = 2) => {
         const num = parseFloat(value);
@@ -943,8 +961,7 @@ const PurchasesManager = () => {
                                     options={products || []}
                                     value={selectedProduct}
                                     onChange={(e, newValue) => {
-                                        setSelectedProduct(newValue);
-                                        handleItemInputChange({ target: { name: 'stock_id', value: newValue?.id || '' } });
+                                        handleProductSelection(newValue);
                                     }}
                                     onInputChange={(event, newInputValue) => {
                                         debouncedSetProductSearchTerm(newInputValue);

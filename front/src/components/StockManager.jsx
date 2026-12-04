@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { keepPreviousData } from '@tanstack/react-query';
 import { useTheme } from '@mui/material/styles';
 import Swal from 'sweetalert2';
 import validator from 'validator';
@@ -130,6 +131,7 @@ const StockManager = () => {
     const [productModalOpen, setProductModalOpen] = useState(false);
     const [supplierDialogOpen, setSupplierDialogOpen] = useState(false);
     const [newSupplierName, setNewSupplierName] = useState('');
+    const [newlyAddedSupplier, setNewlyAddedSupplier] = useState(null);
 
     // --- Estados para la visibilidad de columnas ---
     const [columnVisibility, setColumnVisibility] = useState({
@@ -184,6 +186,7 @@ const StockManager = () => {
         setUpdating(false);
         setSelectedProduct(null);
         setBarcodeError("");
+        setNewlyAddedSupplier(null);
     }, []);
 
     // --- Queries de datos ---
@@ -202,10 +205,14 @@ const StockManager = () => {
         ...(filters.low_stock && { low_stock: filters.low_stock }),
     }).toString();
 
-    const { data: stockData, isLoading: isLoadingStock, refetch: refetchStock } = UseFetchQuery(
+    // placeholderData evita desmontar la pantalla (y perder el foco del buscador)
+    // mientras se resuelve una nueva búsqueda/página.
+    const { data: stockData, isLoading: isLoadingStock, isFetching: isFetchingStock, refetch: refetchStock } = UseFetchQuery(
         ['stock', stockQueryParams],
         `/stock?${stockQueryParams}`,
-        true
+        true,
+        0,
+        { placeholderData: keepPreviousData }
     );
 
     // --- Mutaciones ---
@@ -370,7 +377,7 @@ const StockManager = () => {
         );
     };
 
-    const isLoading = isLoadingStock || isLoadingCategories || unitsLoading || isLoadingSuppliers;
+    const isLoading = isLoadingStock || isFetchingStock || isLoadingCategories || unitsLoading || isLoadingSuppliers;
     const isInitialLoading = !stockData && isLoadingStock;
 
     if (isInitialLoading) {
@@ -575,6 +582,7 @@ const StockManager = () => {
                     <Box sx={{ backgroundColor: 'background.dialog', p: 3 }}>
                         <ProductModalContent
                             product={selectedProduct}
+                            newSupplier={newlyAddedSupplier}
                             onSaveProduct={handleSaveProduct}
                             onCancel={handleCloseProductModal}
                             barcodeInputRef={barcodeInputRef}
@@ -598,6 +606,7 @@ const StockManager = () => {
                 initialName={newSupplierName}
                 onSupplierAdded={(newSupplier) => {
                     refetchSuppliers();
+                    setNewlyAddedSupplier(newSupplier);
                     setSupplierDialogOpen(false);
                 }}
             />

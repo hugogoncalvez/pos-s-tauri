@@ -695,10 +695,17 @@ export const updatePurchase = async (req, res) => {
             where: { purchasesId: purchaseId },
             transaction
         });
-        const oldDetailsMap = new Map(oldDetails.map(item => [item.stock_id, item.quantity]));
+        // Sumar cantidades: una compra puede tener el mismo producto en más de una línea.
+        const oldDetailsMap = new Map();
+        oldDetails.forEach(item => {
+            oldDetailsMap.set(item.stock_id, (oldDetailsMap.get(item.stock_id) || 0) + Number(item.quantity || 0));
+        });
 
         // 2. Crear mapa de nuevos detalles y obtener todos los IDs de productos involucrados
-        const newDetailsMap = new Map(normalizedItems.map(item => [item.stock_id, item.quantity]));
+        const newDetailsMap = new Map();
+        normalizedItems.forEach(item => {
+            newDetailsMap.set(item.stock_id, (newDetailsMap.get(item.stock_id) || 0) + item.quantity);
+        });
         const allStockIds = new Set([...oldDetailsMap.keys(), ...newDetailsMap.keys()]);
         const changedStockIds = new Set();
 
