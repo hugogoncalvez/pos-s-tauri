@@ -69,6 +69,8 @@ const allowsDecimalForForm = (values, unitsData) => {
 
 export const ProductModalContent = React.memo(({
     product,
+    newSupplier,
+    newCategory,
     onSaveProduct,
     onCancel,
     barcodeInputRef,
@@ -153,47 +155,36 @@ export const ProductModalContent = React.memo(({
         }
     );
 
-    // Efecto para manejar los resultados de la verificación del código de barras
+    // Efecto para manejar los resultados de la verificación del código de barras.
+    // Solo informa el resultado: nunca sobrescribe ni limpia los datos que el
+    // usuario ya cargó en el formulario.
     useEffect(() => {
-        console.info('barcodeCheckData changed:', barcodeCheckData);
-        if (barcodeCheckData !== undefined) { // Solo actuar cuando barcodeCheckData ha sido cargado (no undefined)
-            if (barcodeCheckData === null) {
-                // Producto no encontrado, el código de barras está disponible
-                setBarcodeError('');
-                setBarcodeSuccess('Código de barras disponible.');
-                if (!values.id) { // Si estamos creando un nuevo producto, limpiar si se escribio algo
-                    const currentBarcode = values.barcode; // Guardar el código de barras actual
-                    resetForm(); // Limpiar todo el formulario
-                    setValues(prev => ({ ...prev, barcode: currentBarcode })); // Restaurar solo el código de barras
-                    setPresentations([]);
-                }
+        if (barcodeCheckData === undefined) return; // Todavía no hay resultado
+
+        if (barcodeCheckData === null) {
+            // Producto no encontrado, el código de barras está disponible
+            setBarcodeError('');
+            setBarcodeSuccess('Código de barras disponible.');
+        } else if (updating && barcodeCheckData.id === values.id) {
+            // Es el mismo producto que se está editando
+            setBarcodeError('');
+            setBarcodeSuccess('Código de barras válido para este producto.');
+        } else {
+            // Producto, presentación o combo encontrado: el código de barras ya está en uso
+            setBarcodeSuccess('');
+            if (barcodeCheckData.type === 'presentation') {
+                const presentationName = barcodeCheckData.name ? ` "${barcodeCheckData.name}"` : '';
+                const productName = barcodeCheckData.stock?.name ? ` del producto "${barcodeCheckData.stock.name}"` : '';
+                setBarcodeError(`Código de barras ya en uso por la presentación${presentationName}${productName}.`);
+            } else if (barcodeCheckData.type === 'combo') {
+                setBarcodeError('Código de barras ya en uso por un combo. Los combos no se pueden editar desde aquí.');
             } else {
-                // Producto, presentación o combo encontrado: el código de barras ya está en uso
-                if (updating && barcodeCheckData.id === values.id) {
-                    setBarcodeError('');
-                    setBarcodeSuccess('Código de barras válido para este producto.');
-                } else {
-                    setBarcodeSuccess(''); // Limpiar mensaje de éxito
-                    if (barcodeCheckData.type === 'product') {
-                        setBarcodeError('Código de barras ya en uso por otro producto.');
-                        console.info('Setting product values:', barcodeCheckData);
-                        setValues(barcodeCheckData);
-                        setPresentations(barcodeCheckData.presentations || []);
-                    } else if (barcodeCheckData.type === 'presentation') {
-                        setBarcodeError('Código de barras ya en uso por una presentación de otro producto.');
-                        console.info('Setting presentation stock values:', barcodeCheckData.stock);
-                        setValues(barcodeCheckData.stock);
-                        setPresentations([barcodeCheckData]);
-                    } else if (barcodeCheckData.type === 'combo') {
-                        setBarcodeError('Código de barras ya en uso por un combo. Los combos no se pueden editar desde aquí.');
-                        resetForm();
-                        setPresentations([]);
-                    }
-                }
+                const productName = barcodeCheckData.name ? ` "${barcodeCheckData.name}"` : '';
+                setBarcodeError(`Código de barras ya en uso por otro producto${productName}.`);
             }
-            setIsBarcodeValidated(true);
         }
-    }, [barcodeCheckData, values.id, updating]); // Agregamos values.id a las dependencias para que el efecto se re-ejecute correctamente
+        setIsBarcodeValidated(true);
+    }, [barcodeCheckData, values.id, updating]);
 
     // Efecto para manejar errores en la verificación del código de barras
     useEffect(() => {
@@ -342,11 +333,14 @@ export const ProductModalContent = React.memo(({
         const validLength = [8, 12, 13, 14].includes(newBarcode.length);
 
         if (!error && newBarcode && validLength) {
-            console.info('Calling checkBarcode from handleBarcodeChange with:', newBarcode);
             checkBarcode(newBarcode);
         } else if (!newBarcode) {
-            console.info('Calling checkBarcode from handleBarcodeChange with null (empty barcode):', newBarcode);
             checkBarcode(null);
+        } else {
+            // Formato no estándar o inválido: invalidar cualquier resultado previo
+            // para no mostrar un "disponible" de un código anterior.
+            setBarcodeSuccess('');
+            setBarcodeToCheck(null);
         }
     }, [handleLocalInputChange, calculateEAN8CheckDigitValidation, calculateEAN13CheckDigitValidation, calculateUPCACheckDigitValidation, calculateEAN14CheckDigitValidation, checkBarcode]);
 
@@ -419,11 +413,18 @@ export const ProductModalContent = React.memo(({
 
     const handleAddPresentation = useCallback(() => {
         const { name, quantity_in_base_units, price } = presentationValues;
-        if (!name || !quantity_in_base_units || !price) {
-            setProductModalError('Completa los campos Nombre, Cantidad y Precio de la presentación.');
+        const nameTrimmed = typeof name === 'string' ? name.trim() : '';
+        const quantity = Number(quantity_in_base_units);
+        const priceNumber = Number(price);
+        const quantityIsValid = quantity_in_base_units !== '' && quantity_in_base_units !== null
+            && quantity_in_base_units !== undefined && Number.isFinite(quantity) && quantity > 0;
+        const priceIsValid = price !== '' && price !== null && price !== undefined
+            && Number.isFinite(priceNumber) && priceNumber >= 0;
+        if (!nameTrimmed || !quantityIsValid || !priceIsValid) {
+            setProductModalError('Completa los campos Nombre, Cantidad (mayor a 0) y Precio (mayor o igual a 0) de la presentación.');
             return;
         }
-        const newPresentation = { ...presentationValues };
+        const newPresentation = { ...presentationValues, name: nameTrimmed };
         if (editingPresentationIndex !== null) {
             const updatedPresentations = [...presentations];
             updatedPresentations[editingPresentationIndex] = newPresentation;
@@ -464,17 +465,34 @@ export const ProductModalContent = React.memo(({
             },
             theme,
             () => { // onConfirm
-                setPresentations(presentations.filter((_, i) => i !== index));
+                setPresentations(prev => prev.filter((_, i) => i !== index));
+                if (editingPresentationIndex === index) {
+                    setEditingPresentationIndex(null);
+                    resetPresentationForm();
+                } else if (editingPresentationIndex !== null && editingPresentationIndex > index) {
+                    setEditingPresentationIndex(editingPresentationIndex - 1);
+                }
                 mostrarExito('Presentación eliminada correctamente.', theme);
             }
             // onCancel is not needed here as no action is taken
         );
-    }, [presentations, theme, setPresentations]);
+    }, [editingPresentationIndex, resetPresentationForm, theme]);
 
     const handleSaveProduct = useCallback(async () => {
 
         if (barcodeError && barcodeError !== 'Verificando...') {
             setProductModalError('Corrige el error del código de barras antes de guardar.');
+            return;
+        }
+
+        // Asegurar que el código de barras cargado fue verificado (también para
+        // formatos no estándar, que no se consultan al tipear). Al editar, el
+        // código original del producto ya se considera válido.
+        const barcode = (values?.barcode || '').toString().trim();
+        const isOriginalBarcode = updating && product?.barcode === barcode;
+        if (barcode && !isOriginalBarcode && (barcodeToCheck !== barcode || isCheckingBarcode || barcodeCheckData === undefined)) {
+            checkBarcode(barcode);
+            setProductModalError('Verificando código de barras, por favor espera.');
             return;
         }
         if (isCheckingBarcode) {
@@ -484,6 +502,10 @@ export const ProductModalContent = React.memo(({
 
 
         const finalValues = { ...values, presentations };
+        // Los campos numéricos opcionales vacíos deben viajar como NULL, no como ''
+        // (MySQL/TiDB rechaza '' en columnas DECIMAL).
+        if (finalValues.cost === '') finalValues.cost = null;
+        if (finalValues.supplier_id === '') finalValues.supplier_id = null;
         const camposRequeridos = { name: finalValues.name, stock: finalValues.stock, category_id: finalValues.category_id, units_id: finalValues.units_id, price: finalValues.price, tipo_venta: finalValues.tipo_venta, min_stock: finalValues.min_stock };
         const camposValidos = Object.values(camposRequeridos).every(campo => campo !== undefined && campo !== null && !validator.isEmpty(campo.toString(), { ignore_whitespace: true }));
 
@@ -493,7 +515,7 @@ export const ProductModalContent = React.memo(({
         }
 
         onSaveProduct(finalValues);
-    }, [barcodeError, isCheckingBarcode, values, presentations, onSaveProduct, isBarcodeValidated]);
+    }, [barcodeError, isCheckingBarcode, values, presentations, onSaveProduct, isBarcodeValidated, barcodeToCheck, barcodeCheckData, checkBarcode, product, updating]);
 
     useEffect(() => {
         if (product) {
@@ -515,6 +537,17 @@ export const ProductModalContent = React.memo(({
         setEditingPresentationIndex(null);
         setIsBarcodeValidated(true);
     }, [product]);
+
+    // Al crear un proveedor o categoría desde el formulario, seleccionarlo automáticamente.
+    useEffect(() => {
+        if (!newSupplier?.id) return;
+        setValues(prev => ({ ...(prev || {}), supplier_id: newSupplier.id }));
+    }, [newSupplier, setValues]);
+
+    useEffect(() => {
+        if (!newCategory?.id) return;
+        setValues(prev => ({ ...(prev || {}), category_id: newCategory.id }));
+    }, [newCategory, setValues]);
 
     useEffect(() => {
         if (values?.tipo_venta === 'pesable') {
@@ -678,7 +711,7 @@ export const ProductModalContent = React.memo(({
                         label='Stock'
                         name='stock'
                         type='number'
-                        value={values?.stock || ''}
+                        value={values?.stock ?? ''}
                         onChange={handleLocalInputChange}
                         required
                         onClear={() => handleLocalInputChange({ target: { name: 'stock', value: '' } })}
@@ -782,16 +815,15 @@ export const ProductModalContent = React.memo(({
                         label='Precio de Compra'
                         name='cost'
                         type='number'
-                        value={values?.cost || ''}
+                        value={values?.cost ?? ''}
                         onChange={handleLocalInputChange}
-                        required
                         onClear={() => handleLocalInputChange({ target: { name: 'cost', value: '' } })}
                     />
                     <TextFieldWithClear
                         label='Precio de Venta'
                         name='price'
                         type='number'
-                        value={values?.price || ''}
+                        value={values?.price ?? ''}
                         onChange={handleLocalInputChange}
                         required
                         onClear={() => handleLocalInputChange({ target: { name: 'price', value: '' } })}
@@ -800,7 +832,7 @@ export const ProductModalContent = React.memo(({
                         label='Stock mínimo'
                         name='min_stock'
                         type='number'
-                        value={values?.min_stock || ''}
+                        value={values?.min_stock ?? ''}
                         onChange={handleLocalInputChange}
                         required
                         onClear={() => handleLocalInputChange({ target: { name: 'min_stock', value: '' } })}
@@ -828,6 +860,7 @@ export const ProductModalContent = React.memo(({
                         name='name'
                         value={presentationValues?.name || ''}
                         onChange={handlePresentationInputChange}
+                        required
                         onClear={() => handlePresentationInputChange({ target: { name: 'name', value: '' } })}
                     />
                     <TextFieldWithClear
@@ -837,6 +870,7 @@ export const ProductModalContent = React.memo(({
                         value={presentationValues?.quantity_in_base_units ?? ''}
                         onChange={handlePresentationInputChange}
                         disabled={values?.tipo_venta === 'pesable'}
+                        required
                         onClear={() => handlePresentationInputChange({ target: { name: 'quantity_in_base_units', value: '' } })}
                         InputProps={{
                             endAdornment: (
@@ -856,8 +890,9 @@ export const ProductModalContent = React.memo(({
                         label='Precio Presentación'
                         name='price'
                         type='number'
-                        value={presentationValues?.price || ''}
+                        value={presentationValues?.price ?? ''}
                         onChange={handlePresentationInputChange}
+                        required
                         onClear={() => handlePresentationInputChange({ target: { name: 'price', value: '' } })}
                     />
                     <TextFieldWithClear
