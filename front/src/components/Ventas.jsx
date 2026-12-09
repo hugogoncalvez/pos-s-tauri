@@ -49,7 +49,9 @@ import PendingTicketsModal from '../styledComponents/PendingTicketsModal';
 import SummarySaleModal from '../styledComponents/SummarySaleModal';
 import ManualEntryModal from '../styledComponents/ManualEntryModal';
 import { ProductPresentationModal } from '../styledComponents/ProductPresentationModal';
+import ProductionModal from '../styledComponents/ProductionModal';
 import { applyPromotions, findStockShortages } from '../functions/salesLogic';
+import { getProductionQuantityNeeded } from '../functions/productionLogic';
 import VentasSkeleton from '../styledComponents/skeletons/VentasSkeleton';
 
 const DECIMAL_UNIT_NAMES = new Set([
@@ -188,7 +190,7 @@ const Ventas = () => {
   const { data: businessConfig } = UseFetchQuery('businessConfig', '/business-config', true);
   const formatCurrency = (amount) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(amount || 0);
 
-  const { usuario } = useContext(AuthContext);
+  const { usuario, permisos } = useContext(AuthContext);
   const queryClient = useQueryClient();
 
   // Hook para la mutación de ventas
@@ -256,6 +258,7 @@ const Ventas = () => {
   const [summaryError, setSummaryError] = useState(''); // <-- Nuevo estado para el error del modal
   const [saleCompletedId, setSaleCompletedId] = useState(null); // <--- Nuevo estado para el ID de la venta completada
   const [quoteConversion, setQuoteConversion] = useState(null);
+  const [productionRequest, setProductionRequest] = useState(null);
 
 
   const [paymentOption, setPaymentOption] = useState('single'); // 'single' or 'mixed'
@@ -601,11 +604,11 @@ const Ventas = () => {
     const result = calcularTotalConRecargoDirecto(subtotalConDescuento, mixedPayments, paymentMethods);
 
     if (result.isOverpaid) {
-      return `Se ha excedido el monto del subtotal en ${Math.abs(result.saldoPendiente).toFixed(2)}. Ajuste los montos.`;
+      return `Se ha excedido el monto del subtotal en ${formatCurrency(Math.abs(result.saldoPendiente))}. Ajuste los montos.`;
     }
 
     if (result.saldoPendiente > 0.01) {
-      return `Faltan ${result.saldoPendiente.toFixed(2)} para completar el pago.`;
+      return `Faltan ${formatCurrency(result.saldoPendiente)} para completar el pago.`;
     }
 
     const methodIds = validPayments.map(p => p.payment_method_id);
@@ -635,7 +638,7 @@ const Ventas = () => {
         return 'El saldo a favor solo puede usarse con conexión.';
       }
       if (creditBalanceTotal > availableCreditBalance + 0.001) {
-        return `Saldo a favor insuficiente: disponible $${availableCreditBalance.toFixed(2)}.`;
+        return `Saldo a favor insuficiente: disponible ${formatCurrency(availableCreditBalance)}.`;
       }
     }
 
@@ -704,7 +707,7 @@ const Ventas = () => {
         return;
       }
       if (requestedCreditBalance > availableCreditBalance + 0.001) {
-        setSummaryError(`Saldo a favor insuficiente: disponible $${availableCreditBalance.toFixed(2)}.`);
+        setSummaryError(`Saldo a favor insuficiente: disponible ${formatCurrency(availableCreditBalance)}.`);
         return;
       }
     }
@@ -1173,7 +1176,7 @@ const Ventas = () => {
       if (isSummaryModalOpen) return; // <--- ADD THIS LINE TO PREVENT FALL-THROUGH
 
       // Atajos globales (no se ejecutan si hay otros modales abiertos)
-      const isAnyModalOpen = isCajaModalOpen || showManualEntryModal || showPendingTickets || isPesableModalOpen || isSummaryModalOpen || isPresentationModalOpen;
+      const isAnyModalOpen = isCajaModalOpen || showManualEntryModal || showPendingTickets || isPesableModalOpen || isSummaryModalOpen || isPresentationModalOpen || Boolean(productionRequest);
 
       if (e.altKey && key === 'f') {
         e.preventDefault();
@@ -1250,7 +1253,7 @@ const Ventas = () => {
     };
   }, [
     tempTable, isCajaModalOpen, showManualEntryModal, showPendingTickets,
-    isPesableModalOpen, isSummaryModalOpen, isPresentationModalOpen, handleSaveSale, handleSavePendingTicket, handlePrintPreview,
+    isPesableModalOpen, isSummaryModalOpen, isPresentationModalOpen, productionRequest, handleSaveSale, handleSavePendingTicket, handlePrintPreview,
     totalFinal, paymentMethods, selectedCustomer, isConfirmButtonDisabled, isLoadingActiveSession, activeSessionData,
     currentTicketId, theme
   ]);
@@ -1348,7 +1351,7 @@ const Ventas = () => {
         } else if (Number(selectedCustomer?.id) === 1) {
           setSummaryError('No se puede aplicar saldo a favor al Consumidor Final. Por favor, seleccione un cliente válido.');
         } else if (totalFinal > availableCreditBalance + 0.001) {
-          setSummaryError(`Saldo a favor insuficiente. Disponible: $${availableCreditBalance.toFixed(2)}.`);
+          setSummaryError(`Saldo a favor insuficiente. Disponible: ${formatCurrency(availableCreditBalance)}.`);
         } else {
           setSummaryError('');
         }
@@ -1874,6 +1877,15 @@ const Ventas = () => {
     }, 100);
   };
 
+  const canOfferProduction = useCallback((product) => (
+    isOnline
+    && (permisos || []).some((permission) => (
+      permission === 'accion_producir_producto' || permission === 'accion_editar_producto'
+    ))
+    && product?.product_type === 'composite'
+    && product?.stock_mode !== 'derived'
+  ), [isOnline, permisos]);
+
   const handleConfirmInsufficientStock = useCallback((product, quantity) => {
     addItem(product, quantity, true);
   }, [addItem]);
@@ -1894,6 +1906,17 @@ const Ventas = () => {
     const availableStock = parseFloat(product.stock);
 
     if (availableStock < requestedQuantity) {
+      if (canOfferProduction(product)) {
+        setProductionRequest({
+          mode: 'product',
+          product,
+          quantityToAdd: quantity,
+          requestedQuantity,
+          initialQuantity: getProductionQuantityNeeded(requestedQuantity, availableStock)
+        });
+        return;
+      }
+
       mostrarConfirmacion({
         title: 'Stock Insuficiente',
         html: `
@@ -1921,7 +1944,7 @@ const Ventas = () => {
       // Stock suficiente
       addItem(product, quantity, false);
     }
-  }, [tempTable, theme, addItem, handleConfirmInsufficientStock]);
+  }, [tempTable, theme, addItem, handleConfirmInsufficientStock, canOfferProduction]);
 
   const handleAddPesableProduct = useCallback(() => {
     if (!productToWeigh || !weight || parseFloat(weight) <= 0) {
@@ -1982,6 +2005,22 @@ const Ventas = () => {
     const availableStock = stockItem ? stockItem.stock : 0;
 
     if (availableStock < itemToAdd.quantity_for_stock_deduction) {
+      if (canOfferProduction(stockItem)) {
+        setIsPesableModalOpen(false);
+        setProductionRequest({
+          mode: 'weighable',
+          product: stockItem,
+          itemToAdd,
+          quantityToAdd: itemToAdd.quantity_for_stock_deduction,
+          requestedQuantity: itemToAdd.quantity_for_stock_deduction,
+          initialQuantity: getProductionQuantityNeeded(
+            itemToAdd.quantity_for_stock_deduction,
+            availableStock
+          )
+        });
+        return;
+      }
+
       // Cerrar el modal de peso ANTES de mostrar la alerta
       setIsPesableModalOpen(false);
 
@@ -2024,7 +2063,52 @@ const Ventas = () => {
         inputRefCodigoBarra.current?.focus();
       }, 100);
     }
-  }, [productToWeigh, weight, theme, stock, setTempTable, setIsPesableModalOpen, setProductToWeigh, setWeight, setPendingQuantity, setValues]);
+  }, [productToWeigh, weight, theme, stock, setTempTable, setIsPesableModalOpen, setProductToWeigh, setWeight, setPendingQuantity, setValues, canOfferProduction]);
+
+  const handleProductionModalClose = useCallback(() => {
+    const request = productionRequest;
+    setProductionRequest(null);
+    if (request?.mode === 'weighable') {
+      setIsPesableModalOpen(true);
+      return;
+    }
+    focusBarcodeInput();
+  }, [productionRequest, setIsPesableModalOpen]);
+
+  const handleProductionSuccess = useCallback((data) => {
+    const request = productionRequest;
+    if (!request) return;
+    reStock();
+
+    if (request.mode === 'product') {
+      const refreshedProduct = { ...request.product, stock: data.stock, cost: data.cost };
+      const availableAfterProduction = Number(data.stock);
+      const remainingQuantity = getProductionQuantityNeeded(request.requestedQuantity, availableAfterProduction);
+      if (remainingQuantity > 0) {
+        setProductionRequest({
+          ...request,
+          product: refreshedProduct,
+          initialQuantity: remainingQuantity
+        });
+        return;
+      }
+      setProductionRequest(null);
+      addItem(refreshedProduct, request.quantityToAdd, false);
+      focusBarcodeInput();
+      return;
+    }
+
+    if (request.mode === 'weighable') {
+      setProductionRequest(null);
+      setTempTable((prevTable) => [{ ...request.itemToAdd, force_sale: false }, ...prevTable]);
+      setIsPesableModalOpen(false);
+      setProductToWeigh(null);
+      setWeight('');
+      setPendingQuantity(null);
+      setValues((prev) => ({ ...prev, barcode: '' }));
+      setTimeout(() => inputRefCodigoBarra.current?.focus(), 100);
+    }
+  }, [productionRequest, reStock, addItem, setTempTable, setIsPesableModalOpen, setProductToWeigh, setWeight, setPendingQuantity, setValues]);
 
   const handleCustomQuantityEntry = (barcode) => {
     const quantity = parseFloat(barcode);
@@ -2628,7 +2712,7 @@ const Ventas = () => {
                 <Paper elevation={2} sx={{ backgroundColor: theme.palette.background.tableHeader, color: 'primary.contrastText', display: 'flex', mt: -0.5 }}>
                   <Box sx={{ display: 'flex', justifyContent: 'space-evenly', alignItems: 'center', width: '100%', m: 0, p: 0 }}>
                     <Typography variant="h6" sx={{ fontWeight: 'medium' }}>TOTAL:</Typography>
-                    <Typography variant="h5" sx={{ fontWeight: 'bold' }}>${totalFinal.toFixed(2)}</Typography>
+                    <Typography variant="h5" sx={{ fontWeight: 'bold' }}>{formatCurrency(totalFinal)}</Typography>
                   </Box>
                 </Paper>
               </Grid>
@@ -2793,6 +2877,15 @@ const Ventas = () => {
           onClose={handlePresentationModalClose}
           product={productWithPresentations}
           onSelectPresentation={handleSelectedPresentation}
+        />
+
+        <ProductionModal
+          open={Boolean(productionRequest)}
+          onClose={handleProductionModalClose}
+          product={productionRequest?.product}
+          initialQuantity={productionRequest?.initialQuantity}
+          minQuantity={productionRequest?.initialQuantity}
+          onProduced={handleProductionSuccess}
         />
       </>
     </motion.div >

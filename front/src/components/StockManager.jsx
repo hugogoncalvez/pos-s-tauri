@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { keepPreviousData } from '@tanstack/react-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { useTheme } from '@mui/material/styles';
 import Swal from 'sweetalert2';
 import validator from 'validator';
@@ -59,6 +59,7 @@ moment.locale('es');
 
 const StockManager = () => {
     const theme = useTheme();
+    const queryClient = useQueryClient();
     const barcodeInputRef = useRef(null);
 
     // --- Estados para el formulario principal de producto ---
@@ -224,6 +225,35 @@ const StockManager = () => {
         { placeholderData: keepPreviousData }
     );
 
+    const applyProducedStock = useCallback((production) => {
+        const stockId = Number(production?.stockId);
+        if (!Number.isFinite(stockId)) return;
+        // Actualización optimista: la tabla refleja el stock nuevo aunque
+        // el refetch tarde, falle o devuelva datos viejos.
+        queryClient.setQueriesData({ queryKey: ['stock'] }, (previous) => {
+            if (!previous?.products) return previous;
+            let updated = false;
+            const products = previous.products.map((product) => {
+                if (Number(product.id) !== stockId) return product;
+                updated = true;
+                return {
+                    ...product,
+                    stock: production.stock ?? product.stock,
+                    ...(production.cost !== undefined ? { cost: production.cost } : {})
+                };
+            });
+            return updated ? { ...previous, products } : previous;
+        });
+    }, [queryClient]);
+
+    const handleProduced = useCallback((production) => {
+        applyProducedStock(production);
+        Promise.resolve()
+            .then(() => refetchStock())
+            .catch(() => {})
+            .finally(() => applyProducedStock(production));
+    }, [applyProducedStock, refetchStock]);
+
     // --- Mutaciones ---
     const { mutateAsync: newProductStock, isLoading: isSubmittingNew } = useSubmit('newProductStock');
     const { mutateAsync: updateProductStock, isLoading: isSubmittingUpdate } = Update('updateProductStock');
@@ -279,6 +309,21 @@ const StockManager = () => {
             } else {
                 await newProductStock({ url: '/stock', values: finalValues, showSuccessAlert: false });
                 successMessage = 'Producto guardado con éxito!';
+                // El listado ordena por id ascendente. Si no hay filtros activos,
+                // ir a la ultima pagina para que el producto nuevo quede visible
+                // sin precargar el buscador con su nombre.
+                const hasActiveFilters = Boolean(
+                    filters.name
+                    || filters.barcode
+                    || filters.category_id
+                    || filters.supplier_id
+                    || filters.tipo_venta
+                    || filters.low_stock
+                );
+                if (!hasActiveFilters) {
+                    const nextTotal = totalRows + 1;
+                    setPage(Math.max(0, Math.ceil(nextTotal / rowsPerPage) - 1));
+                }
             }
 
             refetchStock();
@@ -626,7 +671,7 @@ const StockManager = () => {
                             formatCurrency={formatCurrency}
                             updating={updating}
                             guardando={guardando}
-                            onProduced={refetchStock}
+                            onProduced={handleProduced}
                         />
                     </Box>
                 </DialogContent>

@@ -11,7 +11,7 @@ test('detecta stock insuficiente en la conversión de un presupuesto', () => {
     ];
 
     assert.deepEqual(findStockShortages(items, products), [
-        { stockId: 10, name: 'Flete', available: 0, requested: 1, missing: 1, unit: '' },
+        { stockId: 10, name: 'Flete', available: 0, requested: 1, missing: 1, unit: '', product: products[0] },
     ]);
 });
 
@@ -25,7 +25,7 @@ test('agrupa cantidades del mismo producto y conserva los nombres de las líneas
     ];
 
     assert.deepEqual(findStockShortages(items, products), [
-        { stockId: 20, name: 'Cemento / Cemento (bolsa)', available: 12, requested: 15, missing: 3, unit: 'kg' },
+        { stockId: 20, name: 'Cemento / Cemento (bolsa)', available: 12, requested: 15, missing: 3, unit: 'kg', product: products[0] },
     ]);
 });
 

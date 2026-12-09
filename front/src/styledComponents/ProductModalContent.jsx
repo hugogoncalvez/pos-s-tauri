@@ -1,4 +1,4 @@
-import React, { useMemo, useCallback, useEffect, useState } from 'react';
+import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from '@mui/material/styles';
 import validator from 'validator';
 
@@ -38,8 +38,10 @@ import { TextFieldWithClear } from './ui/TextFieldWithClear';
 import { useForm } from '../hooks/useForm';
 import { UseFetchQuery, UseQueryWithCache } from '../hooks/useQuery';
 import { Api } from '../api/api.js';
+import { produceStock } from '../services/productionService';
 import { mostrarExito } from '../functions/mostrarExito';
 import { mostrarConfirmacion } from '../functions/mostrarConfirmacion';
+import { isProductFormDirty } from '../functions/productFormLogic';
 
 const tipoVentaOptions = [
     { value: 'unitario', label: 'Unitario' },
@@ -103,6 +105,7 @@ export const ProductModalContent = React.memo(({
     const [barcodeWarning, setBarcodeWarning] = useState('');
     const [barcodeSuccess, setBarcodeSuccess] = useState('');
     const [productModalError, setProductModalError] = useState('');
+    const productModalErrorRef = useRef(null);
     const [productionError, setProductionError] = useState('');
     const [productionSuccess, setProductionSuccess] = useState('');
     const [isBarcodeValidated, setIsBarcodeValidated] = useState(true);
@@ -120,6 +123,15 @@ export const ProductModalContent = React.memo(({
     const [editingComponentIndex, setEditingComponentIndex] = useState(null);
     const [produceQuantity, setProduceQuantity] = useState('');
     const [isProducing, setIsProducing] = useState(false);
+
+    // Si la validacion falla, llevar el aviso a la vista: el formulario es
+    // largo y el error quedaba arriba, fuera de pantalla al pie del modal.
+    useEffect(() => {
+        if (productModalError && productModalErrorRef.current) {
+            productModalErrorRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    }, [productModalError]);
+
     const isComposite = values?.product_type === 'composite';
     const isSellable = values?.is_sellable === undefined || values?.is_sellable === null
         ? true
@@ -616,6 +628,13 @@ export const ProductModalContent = React.memo(({
         return JSON.stringify(normalize(components)) !== JSON.stringify(normalize(product?.components || []));
     }, [components, product?.components]);
 
+    const hasUnsavedChanges = useMemo(() => isProductFormDirty({
+        values,
+        product,
+        presentations,
+        components
+    }), [values, product, presentations, components]);
+
     const handleProduce = useCallback(async () => {
         if (!product?.id) {
             setProductModalError('Guarda el producto antes de registrar una producción.');
@@ -631,21 +650,27 @@ export const ProductModalContent = React.memo(({
             return;
         }
 
+        const hadUnsavedChanges = hasUnsavedChanges;
         setIsProducing(true);
         setProductionError('');
         setProductionSuccess('');
         try {
-            const { data } = await Api.post(`/stock/${product.id}/produce`, { quantity });
+            const data = await produceStock(product.id, quantity);
+            const successMessage = `Producción registrada. Stock actual: ${formatRecipeQuantity(data.stock)}.`;
             setValues(prev => ({ ...prev, stock: data.stock, cost: data.cost }));
-            setProductionSuccess(`Producción registrada. Stock actual: ${formatRecipeQuantity(data.stock)}.`);
+            setProductionSuccess(hadUnsavedChanges
+                ? `${successMessage} Hay cambios sin guardar en el formulario.`
+                : successMessage);
+            mostrarExito(successMessage, theme);
             setProduceQuantity('');
-            if (onProduced) onProduced();
+            if (onProduced) onProduced({ stockId: product.id, stock: data.stock, cost: data.cost });
+            if (!hadUnsavedChanges && onCancel) onCancel();
         } catch (error) {
             setProductionError(error.response?.data?.message || 'Error al registrar la producción.');
         } finally {
             setIsProducing(false);
         }
-    }, [product?.id, produceQuantity, components.length, onProduced, setValues]);
+    }, [product?.id, produceQuantity, components.length, hasUnsavedChanges, onProduced, onCancel, setValues, theme]);
 
     const componentColumns = useMemo(() => [
         { id: 'name', label: 'Insumo', align: 'left', valueGetter: ({ row }) => row.component?.name || '' },
@@ -733,7 +758,7 @@ export const ProductModalContent = React.memo(({
 
         const isCompositeProduct = values?.product_type === 'composite';
         if (isCompositeProduct && components.length === 0) {
-            setProductModalError('Un producto compuesto debe tener al menos un insumo en su receta.');
+            setProductModalError('Agrega al menos un insumo a la receta con el boton "Agregar" antes de guardar.');
             return;
         }
 
@@ -778,6 +803,10 @@ export const ProductModalContent = React.memo(({
         // (MySQL/TiDB rechaza '' en columnas DECIMAL).
         if (finalValues.cost === '') finalValues.cost = null;
         if (finalValues.supplier_id === '') finalValues.supplier_id = null;
+        // No enviar timestamps: si viajan, Sequelize conserva el updatedAt viejo
+        // y la columna "Actualizado" no refleja la edición.
+        delete finalValues.createdAt;
+        delete finalValues.updatedAt;
         const camposRequeridos = {
             name: finalValues.name,
             stock: finalValues.stock,
@@ -878,7 +907,7 @@ export const ProductModalContent = React.memo(({
     return (
         <>
             <DialogContent>
-                {productModalError && <Alert severity="error" sx={{ mb: 2 }}>{productModalError}</Alert>}
+                {productModalError && <Alert ref={productModalErrorRef} severity="error" sx={{ mb: 2 }}>{productModalError}</Alert>}
                 <Box
                     sx={{
                         display: 'grid',
@@ -1458,7 +1487,7 @@ export const ProductModalContent = React.memo(({
                         disabled={guardando}
                         sx={{ padding: '2px 12px', mr: 2 }}
                     >
-                        Cancelar
+                        {updating ? 'Cerrar' : 'Cancelar'}
                     </StyledButton>
                     <StyledButton
                         variant="contained"
