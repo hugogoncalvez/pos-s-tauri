@@ -2,7 +2,9 @@
 -- Cambio aditivo: no modifica ni elimina columnas existentes.
 
 ALTER TABLE cash_session_movements
-    ADD COLUMN payment_method_id BIGINT NULL AFTER user_id,
+    ADD COLUMN payment_method_id BIGINT NULL AFTER user_id;
+
+ALTER TABLE cash_session_movements
     ADD INDEX idx_cash_session_movements_payment_method (payment_method_id);
 
 -- Los movimientos históricos se registraban asumiendo efectivo.
