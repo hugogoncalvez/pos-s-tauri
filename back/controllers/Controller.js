@@ -2763,6 +2763,7 @@ export const createSale = async (req, res) => {
                     throw new ValidationError('Solo los presupuestos emitidos pueden convertirse en ventas.', 409);
                 }
             }
+            const isQuoteConversion = Boolean(quote_id);
 
             const newSale = await SaleModel.create({
                 total_amount, promotion_discount, surcharge_amount, total_neto,
@@ -3048,15 +3049,21 @@ export const createSale = async (req, res) => {
                     validationErrors.push(`Importe inválido para ${stockItem.name}`);
                     continue;
                 }
-                if (!item.force_sale && Number(stockItem.stock) < baseQuantity) {
+                if (Number(stockItem.stock) < baseQuantity) {
                     const availableStock = Number(stockItem.stock);
                     const missingStock = baseQuantity - availableStock;
                     const unit = stockItem.unit?.abreviatura || stockItem.unit?.name || '';
                     const unitSuffix = unit ? ` ${unit}` : '';
                     const presentationLabel = presentation ? ` (${presentation.name})` : '';
-                    validationErrors.push(
-                        `Stock insuficiente: ${stockItem.name}${presentationLabel} — stock actual ${formatStockQuantity(availableStock)}${unitSuffix}, solicitado ${formatStockQuantity(baseQuantity)}${unitSuffix}, faltan ${formatStockQuantity(missingStock)}${unitSuffix}`
-                    );
+                    if (isQuoteConversion && stockItem.product_type === 'composite') {
+                        validationErrors.push(
+                            `No se puede convertir el presupuesto: ${stockItem.name}${presentationLabel} no tiene stock suficiente — stock actual ${formatStockQuantity(availableStock)}${unitSuffix}, solicitado ${formatStockQuantity(baseQuantity)}${unitSuffix}. Producí primero desde Stock y volvé a convertir.`
+                        );
+                    } else if (!item.force_sale) {
+                        validationErrors.push(
+                            `Stock insuficiente: ${stockItem.name}${presentationLabel} — stock actual ${formatStockQuantity(availableStock)}${unitSuffix}, solicitado ${formatStockQuantity(baseQuantity)}${unitSuffix}, faltan ${formatStockQuantity(missingStock)}${unitSuffix}`
+                        );
+                    }
                 }
                 if (!presentation && !stockAllowsDecimalQuantity(stockItem) && !Number.isInteger(baseQuantity)) {
                     validationErrors.push(`${stockItem.name} requiere cantidad entera`);

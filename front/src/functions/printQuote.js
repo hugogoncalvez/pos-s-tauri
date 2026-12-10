@@ -81,7 +81,10 @@ export const printQuote = ({ quote, businessConfig = null }) => {
         : `<div class="brand-name">${escapeHtml(companyName)}</div>`;
 
     const rowsHtml = details.map((item) => {
-        const extra = [item.presentation_name, item.notes].filter(Boolean).map((text) => escapeHtml(text)).join('<br>');
+        const refillLabel = item.is_refill
+            ? `Refill — trae envase${item.refill_component_name ? ` (${item.refill_component_name})` : ''}`
+            : null;
+        const extra = [item.presentation_name, refillLabel, item.notes].filter(Boolean).map((text) => escapeHtml(text)).join('<br>');
         const rawQuantity = item.quantity;
         const quantityText = rawQuantity === null || rawQuantity === undefined || rawQuantity === ''
             ? ''

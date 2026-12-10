@@ -4,6 +4,7 @@ import {
     Alert,
     Autocomplete,
     Box,
+    Checkbox,
     DialogActions,
     DialogContent,
     DialogTitle,
@@ -35,10 +36,11 @@ import { Api } from '../api/api';
 import { mostrarConfirmacion } from '../functions/mostrarConfirmacion';
 import { mostrarError } from '../functions/MostrarError';
 import { mostrarExito } from '../functions/mostrarExito';
-import { findStockShortages, getQuoteLineStockStatus } from '../functions/salesLogic';
+import { findStockShortages, getQuoteLineStockStatus, getRefillComponentName, isRefillableProduct } from '../functions/salesLogic';
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const roundQuantity = (value) => Math.round((Number(value) + Number.EPSILON) * 1000) / 1000;
+const isRefillFlag = (value) => value === true || value === 1 || value === '1' || value === 'true';
 
 const formatStockQuantity = (value) => {
     const number = Number(value);
@@ -76,21 +78,37 @@ const createEmptyLine = () => ({
     quantity: 1,
     unit_price: 0,
     cost: null,
+    base_price: 0,
+    is_refill: false,
+    refill_price: null,
+    refill_component_id: null,
+    refill_component_name: null,
     is_manual_entry: true,
 });
 
-const mapQuoteLine = (line) => ({
-    key: `quote-${line.id || `${Date.now()}-${Math.random()}`}`,
-    stock_id: line.stock_id || null,
-    presentation_id: line.presentation_id || null,
-    product_name: line.product_name || '',
-    presentation_name: line.presentation_name || null,
-    unit_name: line.unit_name || '',
-    quantity: Number(line.quantity) || 0,
-    unit_price: Number(line.unit_price) || 0,
-    cost: line.cost !== null && line.cost !== undefined ? Number(line.cost) : null,
-    is_manual_entry: !line.stock_id,
-});
+const mapQuoteLine = (line) => {
+    const unitPrice = Number(line.unit_price) || 0;
+    const rawBasePrice = Number(line.base_price);
+    const isRefill = isRefillFlag(line.is_refill);
+
+    return {
+        key: `quote-${line.id || `${Date.now()}-${Math.random()}`}`,
+        stock_id: line.stock_id || null,
+        presentation_id: line.presentation_id || null,
+        product_name: line.product_name || '',
+        presentation_name: line.presentation_name || null,
+        unit_name: line.unit_name || '',
+        quantity: Number(line.quantity) || 0,
+        unit_price: unitPrice,
+        cost: line.cost !== null && line.cost !== undefined ? Number(line.cost) : null,
+        base_price: Number.isFinite(rawBasePrice) && rawBasePrice >= 0 ? rawBasePrice : unitPrice,
+        is_refill: isRefill,
+        refill_price: isRefill ? unitPrice : null,
+        refill_component_id: line.refill_component_id || null,
+        refill_component_name: line.refill_component_name || null,
+        is_manual_entry: !line.stock_id,
+    };
+};
 
 const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
     const theme = useTheme();
@@ -146,6 +164,10 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
 
     const productOptions = useMemo(() => {
         return stockProducts.flatMap((product) => {
+            const basePrice = Number(product.price) || 0;
+            const refillAvailable = isRefillableProduct(product);
+            const refillPrice = refillAvailable ? Number(product.refill_price) : null;
+            const refillComponentName = getRefillComponentName(product);
             const baseOption = {
                 key: `product-${product.id}`,
                 label: product.name,
@@ -154,8 +176,13 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                 presentation_name: null,
                 product_name: product.name,
                 unit_name: product.unitAbbreviation || product.unitName || '',
-                unit_price: Number(product.price) || 0,
+                unit_price: basePrice,
                 cost: product.cost !== null && product.cost !== undefined ? Number(product.cost) : null,
+                base_price: basePrice,
+                refill_price: refillPrice,
+                refill_component_id: refillAvailable ? product.refill_component_id : null,
+                refill_component_name: refillComponentName,
+                is_refill_available: refillAvailable,
                 type: 'product',
             };
 
@@ -171,6 +198,11 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                     unit_name: presentation.unitAbbreviation || presentation.unitName || product.unitAbbreviation || product.unitName || presentation.name,
                     unit_price: Number(presentation.price) || 0,
                     cost: product.cost !== null && product.cost !== undefined ? Number(product.cost) : null,
+                    base_price: Number(presentation.price) || 0,
+                    refill_price: null,
+                    refill_component_id: null,
+                    refill_component_name: null,
+                    is_refill_available: false,
                     type: 'presentation',
                 }));
 
@@ -198,6 +230,10 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
     const shortageByStockId = useMemo(
         () => new Map(aggregateShortages.map((shortage) => [Number(shortage.stockId), shortage])),
         [aggregateShortages]
+    );
+
+    const hasCompositeShortage = aggregateShortages.some(
+        (shortage) => shortage.product?.product_type === 'composite'
     );
 
     const stockBaseUnitById = useMemo(
@@ -244,10 +280,80 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
         setForm((current) => ({ ...current, [field]: value }));
     };
 
+    const getLineProduct = (line) => stockProducts.find(
+        (product) => Number(product.id) === Number(line.stock_id)
+    );
+
+    const getLineRefillAvailability = (line) => {
+        if (line.is_manual_entry || line.presentation_id) return false;
+        if (!Number.isInteger(Number(line.quantity)) || Number(line.quantity) <= 0) return false;
+        return isRefillableProduct(getLineProduct(line));
+    };
+
     const updateLine = (key, field, value) => {
-        setLines((current) => current.map((line) => (
-            line.key === key ? { ...line, [field]: value } : line
-        )));
+        setLines((current) => current.map((line) => {
+            if (line.key !== key) return line;
+            const next = { ...line, [field]: value };
+
+            if (field === 'quantity' && next.is_refill) {
+                const quantity = Number(value);
+                if (!Number.isInteger(quantity) || quantity <= 0) {
+                    next.is_refill = false;
+                    next.unit_price = next.base_price ?? next.unit_price;
+                }
+            }
+            if (field === 'unit_price') {
+                if (next.is_refill) {
+                    next.refill_price = value;
+                } else {
+                    next.base_price = value;
+                }
+            }
+
+            return next;
+        }));
+    };
+
+    const toggleLineRefill = (key, checked) => {
+        const line = lines.find((item) => item.key === key);
+        if (!line) return;
+        const product = getLineProduct(line);
+
+        if (checked && !getLineRefillAvailability(line)) {
+            mostrarError('El refill solo está disponible para productos compuestos con envase configurado y cantidad entera.', theme);
+            return;
+        }
+
+        const basePrice = Number.isFinite(Number(line.base_price))
+            ? Number(line.base_price)
+            : (Number(product?.price) || Number(line.unit_price) || 0);
+        const refillPrice = Number(
+            line.refill_price
+            ?? product?.refill_price
+            ?? line.unit_price
+        );
+
+        if (checked && (!Number.isFinite(refillPrice) || refillPrice < 0)) {
+            mostrarError('El producto no tiene un precio refill válido.', theme);
+            return;
+        }
+
+        setLines((current) => current.map((item) => {
+            if (item.key !== key) return item;
+            return {
+                ...item,
+                is_refill: checked,
+                base_price: basePrice,
+                refill_price: checked ? refillPrice : item.refill_price,
+                refill_component_id: checked
+                    ? (item.refill_component_id || product?.refill_component_id || null)
+                    : item.refill_component_id,
+                refill_component_name: checked
+                    ? (item.refill_component_name || getRefillComponentName(product))
+                    : item.refill_component_name,
+                unit_price: checked ? refillPrice : basePrice,
+            };
+        }));
     };
 
     const removeLine = (key) => {
@@ -269,6 +375,11 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                 quantity: 1,
                 unit_price: option.unit_price,
                 cost: option.cost,
+                base_price: option.base_price ?? option.unit_price,
+                is_refill: false,
+                refill_price: option.refill_price ?? null,
+                refill_component_id: option.refill_component_id ?? null,
+                refill_component_name: option.refill_component_name ?? null,
                 is_manual_entry: false,
             },
         ]);
@@ -330,11 +441,11 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
         const invalidLine = lines.find((line) => (
             !String(line.product_name || '').trim()
             || Number(line.quantity) <= 0
-            || (line.presentation_id && !Number.isInteger(Number(line.quantity)))
+            || ((line.presentation_id || line.is_refill) && !Number.isInteger(Number(line.quantity)))
             || Number(line.unit_price) < 0
         ));
         if (invalidLine) {
-            mostrarError('Complete la descripción, una cantidad válida (entera para presentaciones) y un precio válido en todos los ítems.', theme);
+            mostrarError('Complete la descripción, una cantidad válida (entera para presentaciones y refill) y un precio válido en todos los ítems.', theme);
             return;
         }
         if (!form.quote_date || !form.valid_until) {
@@ -362,7 +473,7 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                     <ul style="text-align: left; margin: 8px 0 0 16px; padding: 0;">
                         ${shortageList}
                     </ul>
-                    <p style="margin-top: 12px;">El presupuesto se puede guardar igual. El stock se volverá a validar al convertirlo en venta.</p>
+                    <p style="margin-top: 12px;">El presupuesto se puede guardar igual. El stock se volverá a validar al convertirlo en venta.${hasCompositeShortage ? ' Los productos compuestos sin stock deberán producirse antes de convertir.' : ''}</p>
                 `,
                 icon: 'warning',
                 confirmButtonText: 'Guardar igual',
@@ -389,6 +500,8 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                 quantity: roundQuantity(line.quantity),
                 unit_price: roundMoney(line.unit_price),
                 cost: line.cost ?? null,
+                base_price: roundMoney(line.base_price ?? line.unit_price),
+                is_refill: Boolean(line.is_refill),
             })),
         };
 
@@ -573,7 +686,7 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                         <Box
                             sx={{
                                 display: 'grid',
-                                gridTemplateColumns: 'minmax(220px, 2.2fr) 110px 100px 120px 130px 120px 40px',
+                                gridTemplateColumns: 'minmax(220px, 2.2fr) 90px 90px 90px 120px 130px 120px 40px',
                                 gap: 1,
                                 alignItems: 'center',
                                 px: 1,
@@ -584,6 +697,9 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                             <Typography variant="caption" color="text.secondary">Descripción</Typography>
                             <Typography variant="caption" color="text.secondary">Unidad</Typography>
                             <Typography variant="caption" color="text.secondary">Cantidad</Typography>
+                            <Tooltip title="El cliente trae el envase y se cobra el precio refill.">
+                                <Typography variant="caption" color="text.secondary" align="center">Trae envase</Typography>
+                            </Tooltip>
                             <Tooltip title="Stock disponible en unidades base">
                                 <Typography variant="caption" color="text.secondary" align="center">Stock actual</Typography>
                             </Tooltip>
@@ -600,7 +716,7 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                                 key={line.key}
                                 sx={{
                                     display: 'grid',
-                                    gridTemplateColumns: 'minmax(220px, 2.2fr) 110px 100px 120px 130px 120px 40px',
+                                    gridTemplateColumns: 'minmax(220px, 2.2fr) 90px 90px 90px 120px 130px 120px 40px',
                                     gap: 1,
                                     alignItems: 'center',
                                     px: 1,
@@ -624,6 +740,11 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                                                     {line.presentation_name}
                                                 </Typography>
                                             )}
+                                            {line.is_refill && (
+                                                <Typography variant="caption" color="info.main" fontWeight={700} display="block">
+                                                    Refill — trae envase{line.refill_component_name ? ` (${line.refill_component_name})` : ''}
+                                                </Typography>
+                                            )}
                                         </>
                                     )}
                                 </Box>
@@ -642,8 +763,25 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
                                     type="number"
                                     value={line.quantity}
                                     onChange={(event) => updateLine(line.key, 'quantity', event.target.value)}
-                                    inputProps={{ min: 0, step: line.presentation_id ? '1' : '0.001' }}
+                                    inputProps={{ min: 0, step: (line.presentation_id || line.is_refill) ? '1' : '0.001' }}
                                 />
+                                <Box sx={{ minWidth: 0, textAlign: 'center' }}>
+                                    {(line.is_refill || getLineRefillAvailability(line)) ? (
+                                        <Tooltip
+                                            title={line.is_refill
+                                                ? 'El cliente trae el envase. Destildá para cobrar el precio normal.'
+                                                : 'El cliente trae el envase; se cobra el precio refill.'}
+                                        >
+                                            <Checkbox
+                                                size="small"
+                                                checked={Boolean(line.is_refill)}
+                                                onChange={(event) => toggleLineRefill(line.key, event.target.checked)}
+                                            />
+                                        </Tooltip>
+                                    ) : (
+                                        <Typography variant="body2" color="text.secondary">—</Typography>
+                                    )}
+                                </Box>
                                 <Box sx={{ minWidth: 0, textAlign: 'center' }}>
                                     {renderStockCell(line)}
                                 </Box>
@@ -666,7 +804,7 @@ const QuoteFormModal = ({ open, onClose, quote = null, onSaved }) => {
 
                     {aggregateShortages.length > 0 && (
                         <Alert severity="warning" sx={{ mt: 2 }}>
-                            Hay {aggregateShortages.length === 1 ? '1 producto' : `${aggregateShortages.length} productos`} con stock insuficiente. Se puede guardar el presupuesto igual; el stock se volverá a validar al convertirlo en venta.
+                            Hay {aggregateShortages.length === 1 ? '1 producto' : `${aggregateShortages.length} productos`} con stock insuficiente. Se puede guardar el presupuesto igual; el stock se volverá a validar al convertirlo en venta.{hasCompositeShortage ? ' Los compuestos sin stock deberán producirse antes de convertir.' : ''}
                         </Alert>
                     )}
 

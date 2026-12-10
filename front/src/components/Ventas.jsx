@@ -50,7 +50,7 @@ import SummarySaleModal from '../styledComponents/SummarySaleModal';
 import ManualEntryModal from '../styledComponents/ManualEntryModal';
 import { ProductPresentationModal } from '../styledComponents/ProductPresentationModal';
 import ProductionModal from '../styledComponents/ProductionModal';
-import { applyPromotions, findStockShortages } from '../functions/salesLogic';
+import { applyPromotions, findStockShortages, getCompositeShortages, getRefillComponentName, isRefillableProduct } from '../functions/salesLogic';
 import { getProductionQuantityNeeded } from '../functions/productionLogic';
 import VentasSkeleton from '../styledComponents/skeletons/VentasSkeleton';
 
@@ -398,6 +398,14 @@ const Ventas = () => {
         const hasStock = Boolean(detail.stock_id);
         const hasPresentation = Boolean(detail.presentation_id);
         const productName = detail.product_name || detail.presentation_name || 'Ítem de presupuesto';
+        const isRefill = detail.is_refill === true
+          || detail.is_refill === 1
+          || detail.is_refill === '1'
+          || detail.is_refill === 'true';
+        const rawBasePrice = Number(detail.base_price);
+        const safeBasePrice = Number.isFinite(rawBasePrice) && rawBasePrice >= 0
+          ? rawBasePrice
+          : safeUnitPrice;
 
         return {
           temp_id: Date.now() + Math.random(),
@@ -406,6 +414,12 @@ const Ventas = () => {
           presentation_name: hasPresentation ? detail.presentation_name || null : null,
           quantity: safeQuantity,
           price: safeUnitPrice,
+          base_price: safeBasePrice,
+          refill_price: isRefill ? safeUnitPrice : null,
+          refill_component_id: detail.refill_component_id ? Number(detail.refill_component_id) : null,
+          refill_component_name: detail.refill_component_name || null,
+          is_refill: isRefill,
+          is_refill_available: isRefill,
           name: hasPresentation && detail.presentation_name
             ? `${productName} (${detail.presentation_name})`
             : productName,
@@ -467,19 +481,26 @@ const Ventas = () => {
         return;
       }
 
-      const shortages = findStockShortages(items, products);
+      const productMap = new Map(products.map((product) => [Number(product.id), product]));
+      const enrichedItems = items.map((item) => {
+        if (item.is_manual_entry || !item.stock_id) return item;
+        const product = productMap.get(Number(item.stock_id));
+        const refillAvailable = !item.presentation_id && isRefillableProduct(product);
+        return {
+          ...item,
+          base_price: item.base_price ?? (Number(product?.price) || item.price),
+          refill_price: item.is_refill
+            ? item.price
+            : (refillAvailable ? Number(product.refill_price) : null),
+          refill_component_id: item.refill_component_id
+            || (refillAvailable ? Number(product.refill_component_id) : null),
+          refill_component_name: item.refill_component_name || getRefillComponentName(product),
+          is_refill_available: Boolean(item.is_refill || refillAvailable),
+        };
+      });
 
-      if (shortages.length === 0) {
-        applyQuoteConversion(items);
-        return;
-      }
-
-      const shortageStockIds = new Set(shortages.map((shortage) => shortage.stockId));
-      const itemsWithForcedSale = items.map((item) => (
-        item.stock_id && shortageStockIds.has(Number(item.stock_id))
-          ? { ...item, force_sale: true }
-          : item
-      ));
+      const shortages = findStockShortages(enrichedItems, products);
+      const compositeShortages = getCompositeShortages(shortages);
 
       const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
         '&': '&amp;',
@@ -498,6 +519,43 @@ const Ventas = () => {
         const formatted = formatQuantity(value);
         return unit ? `${formatted} ${escapeHtml(unit)}` : formatted;
       };
+
+      if (compositeShortages.length > 0) {
+        const compositeList = compositeShortages
+          .map((shortage) => (
+            `<li><strong>${escapeHtml(shortage.name)}</strong>: faltan ${formatQuantityWithUnit(shortage.missing, shortage.unit)}</li>`
+          ))
+          .join('');
+
+        Swal.fire({
+          title: 'No se puede convertir',
+          html: `
+            <p>El presupuesto tiene productos compuestos sin stock:</p>
+            <ul style="text-align: left; margin: 8px 0 0 16px; padding: 0;">
+              ${compositeList}
+            </ul>
+            <p style="margin-top: 12px;">Producí los faltantes desde Stock y volvé a convertir el presupuesto.</p>
+          `,
+          icon: 'warning',
+          confirmButtonText: 'Entendido',
+        }).then(() => {
+          sessionStorage.removeItem('pendingQuoteConversion');
+          setQuoteConversion(null);
+        });
+        return;
+      }
+
+      if (shortages.length === 0) {
+        applyQuoteConversion(enrichedItems);
+        return;
+      }
+
+      const shortageStockIds = new Set(shortages.map((shortage) => shortage.stockId));
+      const itemsWithForcedSale = enrichedItems.map((item) => (
+        item.stock_id && shortageStockIds.has(Number(item.stock_id))
+          ? { ...item, force_sale: true }
+          : item
+      ));
 
       const shortageList = shortages
         .map((shortage) => (
