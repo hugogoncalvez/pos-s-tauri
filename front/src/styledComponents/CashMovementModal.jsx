@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
     DialogTitle,
     DialogContent,
@@ -6,7 +6,6 @@ import {
     Box,
     Typography,
     Alert,
-    Grid,
     InputAdornment,
     IconButton,
     CircularProgress,
@@ -18,8 +17,11 @@ import { StyledDialog } from './ui/StyledDialog';
 import { StyledTextField } from './ui/StyledTextField';
 import { StyledButton } from './ui/StyledButton';
 import { useForm } from '../hooks/useForm';
+import { UseFetchQuery } from '../hooks/useQuery';
 import { mostrarCarga } from '../functions/mostrarCarga';
 import Swal from 'sweetalert2';
+
+const FALLBACK_CASH_METHOD = { id: 'fallback-cash', method: 'Efectivo' };
 
 const CashMovementModal = ({
     open,
@@ -30,13 +32,43 @@ const CashMovementModal = ({
     isSaving, // Nueva prop para el estado de carga
     theme // <-- Nueva prop
 }) => {
-    const [formValues, handleInputChange, reset] = useForm({
+    const [formValues, handleInputChange, reset, , setValues] = useForm({
         amount: '',
         type: 'ingreso',
         description: '',
+        payment_method_id: '',
     });
-    const { amount, type, description } = formValues;
+    const { amount, type, description, payment_method_id } = formValues;
     const [error, setError] = useState('');
+
+    const { data: paymentMethodsData, isLoading: isLoadingPaymentMethods } = UseFetchQuery(
+        ['paymentMethods'],
+        '/payment',
+        open,
+        0,
+        {
+            select: (data) => (Array.isArray(data) ? data : []).filter(method => (
+                method.active
+                && String(method.method || '').trim().toLowerCase() !== 'credito'
+                && String(method.method || '').trim().toLowerCase() !== 'mixto'
+            ))
+        }
+    );
+
+    const paymentMethods = useMemo(() => {
+        const methods = Array.isArray(paymentMethodsData) ? [...paymentMethodsData] : [];
+        methods.sort((a, b) => {
+            const aIsCash = String(a.method || '').toLowerCase().includes('efectivo') ? 0 : 1;
+            const bIsCash = String(b.method || '').toLowerCase().includes('efectivo') ? 0 : 1;
+            return aIsCash - bIsCash || String(a.method || '').localeCompare(String(b.method || ''));
+        });
+
+        return methods.length > 0 ? methods : [FALLBACK_CASH_METHOD];
+    }, [paymentMethodsData]);
+
+    const selectedPaymentMethod = useMemo(() => (
+        paymentMethods.find(method => String(method.id) === String(payment_method_id)) || null
+    ), [paymentMethods, payment_method_id]);
 
     useEffect(() => {
         if (open) {
@@ -44,6 +76,24 @@ const CashMovementModal = ({
             setError('');
         }
     }, [open, reset]);
+
+    useEffect(() => {
+        if (!open || isLoadingPaymentMethods) return;
+
+        const currentMethodExists = paymentMethods.some(method => (
+            String(method.id) === String(payment_method_id)
+        ));
+
+        if (currentMethodExists) return;
+
+        const defaultMethod = paymentMethods.find(method => (
+            String(method.method || '').toLowerCase().includes('efectivo')
+        )) || paymentMethods[0];
+
+        if (defaultMethod) {
+            setValues(prevValues => ({ ...prevValues, payment_method_id: defaultMethod.id }));
+        }
+    }, [open, isLoadingPaymentMethods, paymentMethods, payment_method_id, setValues]);
 
     const handleSave = async () => { // Added async
         if (isSaving) return; // Evitar múltiples envíos
@@ -54,19 +104,29 @@ const CashMovementModal = ({
             return;
         }
 
+        if (!payment_method_id) {
+            setError('Por favor, seleccione un método de pago.');
+            return;
+        }
+
+        const numericPaymentMethodId = Number(payment_method_id);
+
         mostrarCarga('Registrando movimiento...', theme); // Mostrar carga
 
         const payload = {
             cash_session_id: activeSessionId,
             amount: parseFloat(amount),
             type,
-            description: description.trim() || null // Send null if description is empty
+            description: description.trim() || null, // Send null if description is empty
+            payment_method_id: Number.isInteger(numericPaymentMethodId) && numericPaymentMethodId > 0
+                ? numericPaymentMethodId
+                : null
         };
         try {
             await onSave(payload); // Await the onSave call
             Swal.close(); // Cerrar carga en éxito
             onClose(); // Close the modal on success
-        } catch (err) {
+        } catch {
             Swal.close(); // Cerrar carga en error
             // El error es manejado por el componente padre que pasa onSave
         }
@@ -128,6 +188,26 @@ const CashMovementModal = ({
                                 <StyledTextField
                                     {...params}
                                     label="Tipo de Movimiento"
+                                    variant="outlined"
+                                />
+                            )}
+                        />
+                        <Autocomplete
+                            options={paymentMethods}
+                            getOptionLabel={(option) => option.method || ''}
+                            value={selectedPaymentMethod}
+                            onChange={(event, newValue) => {
+                                handleInputChange({ target: { name: 'payment_method_id', value: newValue ? newValue.id : '' } });
+                            }}
+                            isOptionEqualToValue={(option, value) => String(option.id) === String(value.id)}
+                            fullWidth
+                            disableClearable
+                            loading={isLoadingPaymentMethods}
+                            loadingText="Cargando métodos de pago..."
+                            renderInput={(params) => (
+                                <StyledTextField
+                                    {...params}
+                                    label="Método de Pago"
                                     variant="outlined"
                                 />
                             )}

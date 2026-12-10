@@ -656,6 +656,7 @@ const CajeroView = () => {
                                                     <TableHead>
                                                         <TableRow>
                                                             <TableCell>Tipo</TableCell>
+                                                            <TableCell>Método</TableCell>
                                                             <TableCell>Monto</TableCell>
                                                             <TableCell>Descripción</TableCell>
                                                             <TableCell>Fecha</TableCell>
@@ -670,6 +671,9 @@ const CajeroView = () => {
                                                                         color={movement.type === 'ingreso' ? 'success' : 'error'}
                                                                         size="small"
                                                                     />
+                                                                </TableCell>
+                                                                <TableCell>
+                                                                    {movement.payment?.method || (movement.payment_method_id == null ? 'Efectivo' : 'Método no disponible')}
                                                                 </TableCell>
                                                                 <TableCell>{formatCurrency(movement.amount)}</TableCell>
                                                                 <TableCell>{movement.description}</TableCell>

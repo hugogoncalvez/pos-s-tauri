@@ -23,6 +23,14 @@ const CashSessionMovementModel = db.define('cash_session_movements', {
             key: 'id'
         }
     },
+    payment_method_id: {
+        type: DataTypes.BIGINT,
+        allowNull: true,
+        references: {
+            model: 'payments',
+            key: 'id'
+        }
+    },
     type: {
         type: DataTypes.ENUM('ingreso', 'egreso'),
         allowNull: false

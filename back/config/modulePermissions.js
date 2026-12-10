@@ -18,6 +18,7 @@ const modulePermissions = {
     vista: 'ver_vista_caja_admin', // Vista para Admin/Gerente
     acciones: [
       'listar_movimientos_caja',
+      'listar_medios_pago',
       'accion_abrir_caja',
       'accion_cerrar_caja_propia',
       'accion_cerrar_caja_ajena',
@@ -28,6 +29,7 @@ const modulePermissions = {
     vista: 'ver_mi_caja', // Vista para Cajero
     acciones: [
       'listar_movimientos_caja',
+      'listar_medios_pago',
       'accion_abrir_caja',
       'accion_cerrar_caja_propia',
       'accion_registrar_movimiento_caja'

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useRef } from 'react';
+import { useState, useEffect, useContext, useRef } from 'react';
 // Force re-bundle
 import {
     Autocomplete,
@@ -12,10 +12,6 @@ import {
     IconButton,
     Tooltip,
     TextField,
-    Select,
-    MenuItem,
-    InputLabel,
-    FormControl,
     InputAdornment,
     Table,
     TableBody,
@@ -27,7 +23,9 @@ import {
     DialogContent,
     DialogActions,
     Divider,
-    CircularProgress
+    CircularProgress,
+    Tab,
+    Tabs
 } from '@mui/material';
 import Grid from '@mui/material/Grid';
 import { StyledCard } from '../styledComponents/ui/StyledCard';
@@ -65,12 +63,12 @@ import { mostrarError } from '../functions/MostrarError';
 import { mostrarCarga } from '../functions/mostrarCarga';
 import Swal from 'sweetalert2';
 import { useQueryClient } from '@tanstack/react-query'; // Importar useQueryClient
-import { syncService } from '../services/syncService'; // Import syncService
 import { useSyncManager } from '../hooks/useSyncManager'; // Import useSyncManager
 
 import CloseCashSessionDialog from '../styledComponents/CloseCashSessionDialog';
 import FinalizeClosureDialog from '../styledComponents/FinalizeClosureDialog';
 import CashMovementModal from '../styledComponents/CashMovementModal';
+import CashMovementsPanel from './CashMovementsPanel';
 import PrintOptionsDialog from '../styledComponents/PrintOptionsDialog';
 import { printCashSessionReport } from '../functions/printCashSessionReport';
 import { loadPrintOptions, savePrintOptions } from '../functions/printOptions';
@@ -129,6 +127,7 @@ const CashAdmin = () => {
     const [finalizeDialogOpen, setFinalizeDialogOpen] = useState(false);
     const [sessionToFinalize, setSessionToFinalize] = useState(null);
     const [cashMovementModalOpen, setCashMovementModalOpen] = useState(false);
+    const [activeTab, setActiveTab] = useState(0);
 
     const { usuario, isLoading: authLoading } = useContext(AuthContext);
     const [printOptions, setPrintOptions] = useState(() => loadPrintOptions(usuario?.id));
@@ -458,9 +457,15 @@ const CashAdmin = () => {
                 </Grid>
             </Paper>
 
-            {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+            <Tabs value={activeTab} onChange={(event, newValue) => setActiveTab(newValue)} sx={{ mb: 2 }}>
+                <Tab label="Sesiones" />
+                <Tab label="Movimientos" />
+            </Tabs>
 
-            <Grid container spacing={3} sx={{ mb: 4 }} justifyContent="center">
+            <Box sx={{ display: activeTab === 0 ? 'block' : 'none' }}>
+                {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+
+                <Grid container spacing={3} sx={{ mb: 4 }} justifyContent="center">
                 <Grid xs={12} sm={4}>
                     <StyledCard>
                         <CardContent>
@@ -760,6 +765,11 @@ const CashAdmin = () => {
                     onRowsPerPageChange={(event) => { setRowsPerPage(parseInt(event.target.value, 10)); setPage(0); }}
                 />
             </StyledCard>
+            </Box>
+
+            <Box sx={{ display: activeTab === 1 ? 'block' : 'none' }}>
+                <CashMovementsPanel active={activeTab === 1} usersData={usersData} />
+            </Box>
 
             <CloseCashSessionDialog open={closeDialogOpen} onClose={() => setCloseDialogOpen(false)} selectedSession={selectedSession} handleInitiateClosure={handleInitiateClosure} getUserName={getUserName} isLoading={isInitiatingClosure} />
             <FinalizeClosureDialog open={finalizeDialogOpen} onClose={() => { setFinalizeDialogOpen(false); setFinalizingSessionId(null); }} sessionData={sessionToFinalize} handleFinalizeClosure={handleFinalizeClosure} isLoading={isFetchingFinalize || isFinalizing} />
@@ -822,6 +832,7 @@ const CashAdmin = () => {
                                                                     <TableHead>
                                                                         <TableRow>
                                                                             <TableCell>Tipo</TableCell>
+                                                                            <TableCell>Método</TableCell>
                                                                             <TableCell>Monto</TableCell>
                                                                             <TableCell>Descripción</TableCell>
                                                                             <TableCell>Fecha</TableCell>
@@ -836,6 +847,9 @@ const CashAdmin = () => {
                                                                                         color={movement.type === 'ingreso' ? 'success' : 'error'}
                                                                                         size="small"
                                                                                     />
+                                                                                </TableCell>
+                                                                                <TableCell>
+                                                                                    {movement.payment?.method || (movement.payment_method_id == null ? 'Efectivo' : 'Método no disponible')}
                                                                                 </TableCell>
                                                                                 <TableCell>{formatCurrency(movement.amount)}</TableCell>
                                                                                 <TableCell>{movement.description}</TableCell>

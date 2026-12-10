@@ -11,7 +11,7 @@ import {
     getUsers, getUserById, createUser, updateUser, deleteUser,
     createStocks, getStocks, getStock, deleteStock, updateStock, getAllElements, updateElement, getCategories, getUnits, importarStock,
     createSale, getSales, getSaleDetails, deleteSale, getSalesDetails,
-    openCashSession, getActiveCashSession, getCashSessionHistory, getCurrentSessionSummary, getSummaryForClose, initiateClosure, finalizeClosure, directCloseSessionByAdmin, createCashMovement,
+    openCashSession, getActiveCashSession, getCashSessionHistory, getCurrentSessionSummary, getSummaryForClose, initiateClosure, finalizeClosure, directCloseSessionByAdmin, createCashMovement, getCashMovements,
     getAuditLogs, getAuditStats, getUserActivity, getLowStockAlerts,
     getCustomers, getPaymentMethods, createPaymentMethod, updatePaymentMethod, deletePaymentMethod, getPaymentMethodById, getPaymentSurcharges, updatePaymentSurcharge,
     getAllSuppliers, createSupplier,
@@ -172,6 +172,7 @@ authenticatedRouter.get('/cash-sessions/history', checkPermission(['ver_mi_caja'
 authenticatedRouter.get('/cash-sessions/summary/:user_id', checkPermission('ver_mi_caja'), getCurrentSessionSummary);
 authenticatedRouter.get('/cash-sessions/:session_id/summary', checkPermission(['ver_vista_caja_admin', 'ver_mi_caja']), getCashSessionSummary);
 authenticatedRouter.get('/cash-sessions/:session_id/print-report', checkPermission(['ver_vista_caja_admin', 'ver_mi_caja']), getCashSessionPrintReport);
+authenticatedRouter.get('/cash-movements', checkPermission('listar_movimientos_caja'), getCashMovements);
 
 // --- RUTAS DE CLIENTES ---
 authenticatedRouter.get('/customers', checkPermission(['listar_clientes', 'ver_vista_clientes']), getCustomers);

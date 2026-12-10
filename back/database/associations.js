@@ -94,7 +94,11 @@ CashSessionMovementModel.belongsTo(CashSessionsModel, { foreignKey: 'cash_sessio
 
 // CashSessionMovements <-> Users (Many-to-One)
 UsuarioModel.hasMany(CashSessionMovementModel, { foreignKey: 'user_id', onDelete: 'SET NULL', onUpdate: 'CASCADE' });
-CashSessionMovementModel.belongsTo(UsuarioModel, { foreignKey: 'user_id' });
+CashSessionMovementModel.belongsTo(UsuarioModel, { foreignKey: 'user_id', as: 'usuario' });
+
+// CashSessionMovements <-> Payment methods (Many-to-One)
+PaymentModel.hasMany(CashSessionMovementModel, { foreignKey: 'payment_method_id', as: 'cash_movements' });
+CashSessionMovementModel.belongsTo(PaymentModel, { foreignKey: 'payment_method_id', as: 'payment' });
 
 // --- Asociaciones de Tickets Pendientes ---
 PendingTicketModel.belongsTo(UsuarioModel, { foreignKey: 'user_id' });

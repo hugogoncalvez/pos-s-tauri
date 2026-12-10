@@ -13,6 +13,7 @@ import { Op } from "sequelize";
 import bcrypt from 'bcryptjs';
 import { logAudit } from '../middleware/auditMiddleware.js';
 import modulePermissions from '../config/modulePermissions.js';
+import { isCashPaymentMethod, buildMovementsByMethod } from '../utils/cashMovements.js';
 
 
 import SupplierModel from "../Models/SuppliersModel.js";
@@ -2486,14 +2487,6 @@ export const directCloseSessionByAdmin = async (req, res) => {
 // --- HELPERS DE CAJA ---
 
 /**
- * Indica si un método de pago corresponde a efectivo.
- * Se usa includes para tolerar variantes como "Efectivo" o "efectivo".
- */
-const isCashPaymentMethod = (method) => (
-    typeof method === 'string' && method.toLowerCase().includes('efectivo')
-);
-
-/**
  * Suma los montos de sale_payments agrupados por método de pago.
  * Es la fuente única para totales por método en caja y reportes.
  */
@@ -2521,6 +2514,20 @@ const getCashSalesFromPaymentMethods = (paymentMethods = {}) => (
         isCashPaymentMethod(method) ? sum + parseFloat(amount || 0) : sum
     ), 0)
 );
+
+const findDefaultCashPaymentMethod = async (transaction = null) => {
+    const options = {
+        where: { active: true },
+        order: [['id', 'ASC']]
+    };
+
+    if (transaction) {
+        options.transaction = transaction;
+    }
+
+    const paymentMethods = await PaymentModel.findAll(options);
+    return paymentMethods.find(method => isCashPaymentMethod(method.method)) || null;
+};
 
 /**
  * Calcula el efectivo esperado de una sesión:
@@ -2970,6 +2977,152 @@ export const getCashSessionHistory = async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 };
+
+// Listado consolidado de movimientos de caja
+export const getCashMovements = async (req, res) => {
+    try {
+        const {
+            start_date,
+            end_date,
+            type,
+            user_id,
+            payment_method_id,
+            page = 1,
+            limit = 10
+        } = req.query;
+
+        const requestingUser = req.usuario;
+        const whereClause = {};
+
+        if (start_date) {
+            const [year, month, day] = start_date.split('-').map(Number);
+            whereClause.createdAt = {
+                ...(whereClause.createdAt || {}),
+                [Op.gte]: new Date(year, month - 1, day, 0, 0, 0, 0)
+            };
+        }
+
+        if (end_date) {
+            const [year, month, day] = end_date.split('-').map(Number);
+            const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
+            whereClause.createdAt = {
+                ...(whereClause.createdAt || {}),
+                [Op.lte]: endOfDay
+            };
+        }
+
+        if (type) {
+            if (!['ingreso', 'egreso'].includes(type)) {
+                return res.status(400).json({ message: 'El tipo de movimiento debe ser ingreso o egreso.' });
+            }
+            whereClause.type = type;
+        }
+
+        if (payment_method_id) {
+            const parsedPaymentMethodId = Number(payment_method_id);
+            if (!Number.isInteger(parsedPaymentMethodId) || parsedPaymentMethodId <= 0) {
+                return res.status(400).json({ message: 'El método de pago seleccionado no es válido.' });
+            }
+            whereClause.payment_method_id = parsedPaymentMethodId;
+        }
+
+        if (requestingUser?.rol_nombre === 'Cajero') {
+            whereClause.user_id = requestingUser.id;
+        } else if (user_id) {
+            whereClause.user_id = user_id;
+        }
+
+        const pageNumber = Math.max(1, parseInt(page, 10) || 1);
+        const limitNumber = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+        const offset = (pageNumber - 1) * limitNumber;
+
+        const { count, rows } = await CashSessionMovementModel.findAndCountAll({
+            where: whereClause,
+            include: [
+                { model: PaymentModel, as: 'payment', attributes: ['id', 'method', 'active'] },
+                { model: UsuarioModel, as: 'usuario', attributes: ['id', 'username'] }
+            ],
+            order: [['createdAt', 'DESC']],
+            limit: limitNumber,
+            offset,
+            distinct: true
+        });
+
+        const groupedByMethod = await CashSessionMovementModel.findAll({
+            where: whereClause,
+            attributes: [
+                'payment_method_id',
+                [db.fn('SUM', db.literal("CASE WHEN type = 'ingreso' THEN amount ELSE 0 END")), 'income'],
+                [db.fn('SUM', db.literal("CASE WHEN type = 'egreso' THEN amount ELSE 0 END")), 'expense']
+            ],
+            group: ['payment_method_id'],
+            raw: true
+        });
+
+        const methodIds = [...new Set(
+            groupedByMethod
+                .map(row => row.payment_method_id)
+                .filter(id => id !== null && id !== undefined)
+        )];
+
+        const paymentMethods = methodIds.length > 0
+            ? await PaymentModel.findAll({
+                where: { id: { [Op.in]: methodIds } },
+                attributes: ['id', 'method']
+            })
+            : [];
+
+        const methodNameById = new Map(paymentMethods.map(method => [String(method.id), method.method]));
+        const byMethod = {};
+
+        for (const row of groupedByMethod) {
+            const methodName = row.payment_method_id === null || row.payment_method_id === undefined
+                ? 'Efectivo'
+                : (methodNameById.get(String(row.payment_method_id)) || 'Método no disponible');
+
+            if (!byMethod[methodName]) {
+                byMethod[methodName] = { income: 0, expense: 0, net: 0 };
+            }
+
+            byMethod[methodName].income += parseFloat(row.income || 0);
+            byMethod[methodName].expense += parseFloat(row.expense || 0);
+        }
+
+        let totalIncome = 0;
+        let totalExpense = 0;
+
+        Object.values(byMethod).forEach(values => {
+            values.income = roundMoney(values.income);
+            values.expense = roundMoney(values.expense);
+            values.net = roundMoney(values.income - values.expense);
+            totalIncome += values.income;
+            totalExpense += values.expense;
+        });
+
+        totalIncome = roundMoney(totalIncome);
+        totalExpense = roundMoney(totalExpense);
+
+        res.json({
+            movements: rows.map(row => row.toJSON()),
+            totals: {
+                totalIncome,
+                totalExpense,
+                net: roundMoney(totalIncome - totalExpense),
+                byMethod
+            },
+            pagination: {
+                total: count,
+                page: pageNumber,
+                limit: limitNumber,
+                totalPages: Math.ceil(count / limitNumber)
+            }
+        });
+    } catch (error) {
+        console.error("Error al obtener movimientos de caja:", error);
+        res.status(500).json({ error: error.message });
+    }
+};
+
 // export const getCashSessionHistory = async (req, res) => {
 //     try {
 //         const { user_id, status, start_date, end_date, final_discrepancy, page = 1, limit = 10 } = req.query;
@@ -3170,7 +3323,8 @@ export const getCashSessionSummary = async (req, res) => {
                 {
                     model: CashSessionMovementModel,
                     as: 'movements',
-                    attributes: ['type', 'amount', 'description', 'createdAt'],
+                    attributes: ['id', 'payment_method_id', 'type', 'amount', 'description', 'createdAt'],
+                    include: [{ model: PaymentModel, as: 'payment', attributes: ['id', 'method', 'active'] }],
                     order: [['createdAt', 'ASC']]
                 }
             ]
@@ -3291,7 +3445,8 @@ export const getCashSessionPrintReport = async (req, res) => {
                 {
                     model: CashSessionMovementModel,
                     as: 'movements',
-                    attributes: ['type', 'amount', 'description', 'createdAt'],
+                    attributes: ['id', 'payment_method_id', 'type', 'amount', 'description', 'createdAt'],
+                    include: [{ model: PaymentModel, as: 'payment', attributes: ['id', 'method', 'active'] }],
                     order: [['createdAt', 'ASC']]
                 }
             ]
@@ -3664,9 +3819,11 @@ export const registerIncome = async (req, res) => {
         }
 
         // Crear el registro del movimiento
+        const cashPaymentMethod = await findDefaultCashPaymentMethod(transaction);
         await CashSessionMovementModel.create({
             cash_session_id,
             user_id,
+            payment_method_id: cashPaymentMethod?.id ?? null,
             type: 'ingreso',
             amount: parseFloat(amount),
             description
@@ -3713,9 +3870,11 @@ export const registerExpense = async (req, res) => {
         }
 
         // Crear el registro del movimiento
+        const cashPaymentMethod = await findDefaultCashPaymentMethod(transaction);
         await CashSessionMovementModel.create({
             cash_session_id,
             user_id,
+            payment_method_id: cashPaymentMethod?.id ?? null,
             type: 'egreso',
             amount: parseFloat(amount),
             description
@@ -4260,16 +4419,20 @@ export const registerCustomerPayment = async (req, res) => {
         const payment = await CustomerPaymentsModel.create(paymentData, { transaction });
 
         // Si el pago es en efectivo y se proporcionó una sesión, registrar el movimiento de caja.
-        if (cash_session_id && payment_method === 'efectivo') {
+        const normalizedPaymentMethod = String(payment_method || '').trim().toLowerCase();
+        if (cash_session_id && normalizedPaymentMethod === 'efectivo') {
             const session = await CashSessionsModel.findByPk(cash_session_id, { transaction });
             if (!session || session.status !== 'abierta') {
                 await transaction.rollback();
                 return res.status(400).json({ message: 'La sesión de caja proporcionada no está abierta o no es válida.' });
             }
 
+            const cashPaymentMethod = await findDefaultCashPaymentMethod(transaction);
+
             await CashSessionMovementModel.create({
                 cash_session_id: cash_session_id,
                 user_id: user_id,
+                payment_method_id: cashPaymentMethod?.id ?? null,
                 type: 'ingreso',
                 amount: parsedAmount,
                 description: `Abono de cliente: ${customer.name}`
@@ -4281,7 +4444,11 @@ export const registerCustomerPayment = async (req, res) => {
                 entity_type: 'cash_session',
                 entity_id: cash_session_id,
                 session_id: cash_session_id,
-                new_values: { amount: parsedAmount, description: `Abono de cliente: ${customer.name}` },
+                new_values: {
+                    amount: parsedAmount,
+                    description: `Abono de cliente: ${customer.name}`,
+                    payment_method_id: cashPaymentMethod?.id ?? null
+                },
                 details: `Ingreso de efectivo por cobranza: ${parsedAmount} a cliente ${customer.name}`
             }, req, transaction);
         }
@@ -4974,8 +5141,17 @@ export const getTopSellingProducts = async (req, res) => {
 // Crear un nuevo movimiento de caja
 export const createCashMovement = async (req, res) => {
     try {
-        const { cash_session_id, amount, type, description } = req.body;
+        const { cash_session_id, amount, type, description, payment_method_id } = req.body;
         const user_id = req.usuario.id; // Asume que el user_id está disponible en req.usuario
+
+        const parsedAmount = parseFloat(amount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+            return res.status(400).json({ message: 'El monto debe ser un número mayor que cero.' });
+        }
+
+        if (!['ingreso', 'egreso'].includes(type)) {
+            return res.status(400).json({ message: 'El tipo de movimiento debe ser ingreso o egreso.' });
+        }
 
         // Verificar que la sesión de caja exista y esté abierta
         const session = await CashSessionsModel.findByPk(cash_session_id);
@@ -4983,10 +5159,30 @@ export const createCashMovement = async (req, res) => {
             return res.status(400).json({ message: 'La sesión de caja no existe o no está abierta.' });
         }
 
+        let paymentMethod = null;
+        const parsedPaymentMethodId = payment_method_id !== undefined && payment_method_id !== null && payment_method_id !== ''
+            ? Number(payment_method_id)
+            : null;
+
+        if (parsedPaymentMethodId !== null) {
+            if (!Number.isInteger(parsedPaymentMethodId) || parsedPaymentMethodId <= 0) {
+                return res.status(400).json({ message: 'El método de pago seleccionado no es válido.' });
+            }
+
+            paymentMethod = await PaymentModel.findByPk(parsedPaymentMethodId);
+            if (!paymentMethod || !paymentMethod.active) {
+                return res.status(400).json({ message: 'El método de pago seleccionado no existe o está inactivo.' });
+            }
+        } else {
+            // Compatibilidad con clientes/colas offline que aún no envían el método.
+            paymentMethod = await findDefaultCashPaymentMethod();
+        }
+
         const newMovement = await CashSessionMovementModel.create({
             cash_session_id,
             user_id,
-            amount: parseFloat(amount),
+            payment_method_id: paymentMethod?.id ?? null,
+            amount: parsedAmount,
             type,
             description
         });
@@ -4996,8 +5192,14 @@ export const createCashMovement = async (req, res) => {
             action: 'CASH_MOVEMENT_CREATED',
             entity_type: 'cash_movement',
             entity_id: newMovement.id,
-            new_values: { cash_session_id, amount, type, description },
-            details: `Movimiento de caja registrado: ${type} de ${amount} en sesión ${cash_session_id}.`
+            new_values: {
+                cash_session_id,
+                amount: parsedAmount,
+                type,
+                description,
+                payment_method_id: paymentMethod?.id ?? null
+            },
+            details: `Movimiento de caja registrado: ${type} de ${parsedAmount} (${paymentMethod?.method || 'Efectivo'}) en sesión ${cash_session_id}.`
         }, req);
 
         res.status(201).json({ message: 'Movimiento de caja registrado correctamente', id: newMovement.id, movement: newMovement });
@@ -6028,11 +6230,16 @@ export const getDailyCutReport = async (req, res) => {
         let totalProfit = 0, totalCost = 0, totalRevenue = 0;
         const salesByCategory = {}, salesByPaymentMethod = {};
         const detailedSessions = [];
+        const allMovements = [];
 
         for (const session of cashSessions) {
             totalOpeningAmount += parseFloat(session.opening_amount || 0);
 
-            const movements = await CashSessionMovementModel.findAll({ where: { cash_session_id: session.id } });
+            const movements = await CashSessionMovementModel.findAll({
+                where: { cash_session_id: session.id },
+                include: [{ model: PaymentModel, as: 'payment', attributes: ['id', 'method'] }]
+            });
+            allMovements.push(...movements);
             const sessionIncome = movements.filter(m => m.type === 'ingreso').reduce((sum, m) => sum + parseFloat(m.amount), 0);
             const sessionExpense = movements.filter(m => m.type === 'egreso').reduce((sum, m) => sum + parseFloat(m.amount), 0);
             totalIncome += sessionIncome;
@@ -6101,6 +6308,7 @@ export const getDailyCutReport = async (req, res) => {
             cashier: userId ? cashSessions[0].usuario.username : 'Todos',
             cashierId: userId || null,
             totals: { openingAmount: totalOpeningAmount, totalIncome, totalExpense, totalCashSales, totalCardSales, totalOtherSales, totalSalesAmount, totalCustomerPayments, totalRevenue, totalCost, totalProfit },
+            movementsByMethod: buildMovementsByMethod(allMovements),
             salesByPaymentMethod: salesByPaymentMethod,
             salesByCategory: salesByCategory,
             sessions: detailedSessions.map(s => ({

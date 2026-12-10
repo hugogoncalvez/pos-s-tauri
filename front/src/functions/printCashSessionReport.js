@@ -123,6 +123,59 @@ export const printCashSessionReport = (
     `
         : '';
 
+    const getMovementMethod = (movement) => (
+        movement.payment?.method
+        || (movement.payment_method_id == null ? 'Efectivo' : 'Método no disponible')
+    );
+
+    const cashMovements = (Array.isArray(session.movements) ? session.movements : [])
+        .slice()
+        .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+
+    const cashMovementsHtml = cashMovements.length > 0
+        ? `
+    <div class="section">
+        <h2>Movimientos de Caja</h2>
+        ${isThermal
+            ? cashMovements.map(movement => `
+                <div class="detail-item">
+                    <div class="detail-line">
+                        <span>${movement.type === 'ingreso' ? 'Ingreso' : 'Egreso'} - ${formatDate(movement.createdAt)}</span>
+                        <span>${formatCurrency(movement.amount)}</span>
+                    </div>
+                    <div class="detail-subline">
+                        ${escapeHtml(getMovementMethod(movement))}${movement.description ? ` - ${escapeHtml(movement.description)}` : ''}
+                    </div>
+                </div>
+            `).join('')
+            : `
+            <table class="detail-table">
+                <thead>
+                    <tr>
+                        <th>Tipo</th>
+                        <th>Método</th>
+                        <th>Descripción</th>
+                        <th>Fecha</th>
+                        <th class="amount">Monto</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${cashMovements.map(movement => `
+                        <tr>
+                            <td>${movement.type === 'ingreso' ? 'Ingreso' : 'Egreso'}</td>
+                            <td>${escapeHtml(getMovementMethod(movement))}</td>
+                            <td>${escapeHtml(movement.description || '-')}</td>
+                            <td>${formatDate(movement.createdAt)}</td>
+                            <td class="amount">${formatCurrency(movement.amount)}</td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+            `}
+    </div>
+    `
+        : '';
+
     const salesAmount = session.status === 'abierta' ? (session.total_sales || 0) : (session.total_sales_at_close || 0);
     const openingAmount = parseFloat(session.opening_amount) || 0;
     const cashSalesFromMethods = Object.entries(session.payment_methods || {})
@@ -313,6 +366,8 @@ export const printCashSessionReport = (
                 ${paymentMethodsHtml}
 
                 ${detailMethodsHtml}
+
+                ${cashMovementsHtml}
 
                 <div class="section">
                     <h2>Resumen Financiero</h2>

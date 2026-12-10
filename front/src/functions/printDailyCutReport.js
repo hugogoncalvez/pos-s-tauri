@@ -11,7 +11,7 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }, 
 
     moment.locale('es');
 
-    const { date, cashier, totals, salesByPaymentMethod, salesByCategory, sessions } = report;
+    const { date, cashier, totals, salesByPaymentMethod, salesByCategory, movementsByMethod, sessions } = report;
 
     const formattedDate = moment(date).format('DD [de] MMMM [de] YYYY');
 
@@ -31,6 +31,20 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }, 
             <div class="info-row">
                 <span class="label">${category}:</span>
                 <span class="value">${formatCurrency(salesByCategory[category])}</span>
+            </div>
+        `;
+    }
+
+    let movementsByMethodHtml = '';
+    for (const method in (movementsByMethod || {})) {
+        movementsByMethodHtml += `
+            <div class="info-row">
+                <span class="label">${method} (Ingresos):</span>
+                <span class="value positive">${formatCurrency(movementsByMethod[method].income)}</span>
+            </div>
+            <div class="info-row">
+                <span class="label">${method} (Egresos):</span>
+                <span class="value negative">${formatCurrency(movementsByMethod[method].expense)}</span>
             </div>
         `;
     }
@@ -360,6 +374,13 @@ export const printDailyCutReport = (report, { formatCurrency, businessConfig }, 
                     <h2>Pagos de Clientes</h2>
                     <div class="info-grid">
                         <div class="info-row"><span class="label">Total Abonos Clientes:</span><span class="value positive">${formatCurrency(totals.totalCustomerPayments)}</span></div>
+                    </div>
+                </div>
+
+                <div class="section">
+                    <h2>Movimientos de Caja por Método</h2>
+                    <div class="info-grid">
+                        ${movementsByMethodHtml || '<div class="info-row"><span class="label">Sin movimientos registrados.</span><span class="value">-</span></div>'}
                     </div>
                 </div>
 

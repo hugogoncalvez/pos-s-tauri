@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
     Box,
     Typography,
@@ -41,13 +41,13 @@ const Corte = () => {
     });
     const [printThermal, setPrintThermal] = useState(true);
 
-    const { data: usersData, isLoading: usersLoading, error: usersError } = UseFetchQuery(
+    const { data: usersData } = UseFetchQuery(
         ['users'], '/users', tienePermiso('ver_vista_caja_admin')
     );
 
     const { data: businessConfig } = UseFetchQuery('businessConfig', '/business-config', true);
 
-    const { data: reportData, isLoading: reportLoading, error: reportError, refetch: refetchReport } = UseFetchQuery(
+    const { data: reportData, isLoading: reportLoading, error: reportError } = UseFetchQuery(
         ['dailyCutReport', filters.date, filters.userId],
         `/reports/daily-cut?date=${filters.date}${filters.userId ? `&userId=${filters.userId}` : ''}`,
         !!filters.date // Solo habilitar la query si hay una fecha seleccionada
@@ -260,6 +260,29 @@ const Corte = () => {
                                 <>
                                     {renderTotalsSection('Total Abonos Clientes', reportData.report.totals.totalCustomerPayments, 'success.main')}
                                 </>
+                            )}
+
+                            {/* Sección Movimientos por Método */}
+                            {renderSection(
+                                'Movimientos por Método',
+                                <Box sx={{ maxHeight: 200, overflowY: 'auto' }}>
+                                    {Object.entries(reportData.report.movementsByMethod || {}).map(([method, values]) => (
+                                        <Box key={method} sx={{ mb: 1 }}>
+                                            <Typography variant="body2" fontWeight="bold">{method}</Typography>
+                                            <Box display="flex" justifyContent="space-between" alignItems="center">
+                                                <Typography variant="body2" color="text.secondary">Ingresos:</Typography>
+                                                <Typography variant="body2" sx={{ color: 'success.main', fontWeight: 'bold' }}>{formatCurrency(values.income)}</Typography>
+                                            </Box>
+                                            <Box display="flex" justifyContent="space-between" alignItems="center">
+                                                <Typography variant="body2" color="text.secondary">Egresos:</Typography>
+                                                <Typography variant="body2" sx={{ color: 'error.main', fontWeight: 'bold' }}>{formatCurrency(values.expense)}</Typography>
+                                            </Box>
+                                        </Box>
+                                    ))}
+                                    {Object.keys(reportData.report.movementsByMethod || {}).length === 0 && (
+                                        <Typography variant="body2" color="text.secondary">No hay movimientos registrados.</Typography>
+                                    )}
+                                </Box>
                             )}
 
                             {/* Sección Totales Generales */}
