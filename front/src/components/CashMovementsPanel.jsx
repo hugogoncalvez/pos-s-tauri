@@ -5,11 +5,18 @@ import {
     Autocomplete,
     Box,
     Chip,
+    DialogActions,
+    DialogContent,
+    DialogTitle,
+    FormControlLabel,
     Grid,
     InputAdornment,
+    Radio,
+    RadioGroup,
     Typography
 } from '@mui/material';
-import { Clear as ClearIcon } from '@mui/icons-material';
+import { useTheme } from '@mui/material/styles';
+import { Clear as ClearIcon, Print as PrintIcon } from '@mui/icons-material';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterMoment } from '@mui/x-date-pickers/AdapterMoment';
 import moment from 'moment';
@@ -18,10 +25,15 @@ import { StyledCard } from '../styledComponents/ui/StyledCard';
 import { StyledButton } from '../styledComponents/ui/StyledButton';
 import { StyledAutocomplete } from '../styledComponents/ui/StyledAutocomplete';
 import { StyledDatePicker } from '../styledComponents/ui/StyledDatePicker';
+import { StyledDialog } from '../styledComponents/ui/StyledDialog';
 import { StyledTextField } from '../styledComponents/ui/StyledTextField';
 import { EnhancedTable } from '../styledComponents/EnhancedTable';
 import { UseFetchQuery } from '../hooks/useQuery';
 import { useForm } from '../hooks/useForm';
+import { Api } from '../api/api';
+import { mostrarError } from '../functions/MostrarError';
+import { mostrarInfo } from '../functions/mostrarInfo';
+import { printCashMovementsReport } from '../functions/printCashMovementsReport';
 
 const typeOptions = [
     { value: '', label: 'Todos' },
@@ -29,9 +41,31 @@ const typeOptions = [
     { value: 'egreso', label: 'Egreso' }
 ];
 
-const CashMovementsPanel = ({ active = true, usersData = [] }) => {
+const PRINT_FORMAT_STORAGE_PREFIX = 'pos.cashMovementsPrintFormat.';
+
+const loadPrintFormat = (userId) => {
+    try {
+        return localStorage.getItem(`${PRINT_FORMAT_STORAGE_PREFIX}${userId ?? 'default'}`) === 'a4' ? 'a4' : '80mm';
+    } catch {
+        return '80mm';
+    }
+};
+
+const savePrintFormat = (userId, format) => {
+    try {
+        localStorage.setItem(`${PRINT_FORMAT_STORAGE_PREFIX}${userId ?? 'default'}`, format);
+    } catch {
+        return false;
+    }
+};
+
+const CashMovementsPanel = ({ active = true, usersData = [], businessConfig = null, userId = null }) => {
+    const theme = useTheme();
     const [page, setPage] = useState(0);
     const [rowsPerPage, setRowsPerPage] = useState(10);
+    const [isPrinting, setIsPrinting] = useState(false);
+    const [printDialogOpen, setPrintDialogOpen] = useState(false);
+    const [printFormat, setPrintFormat] = useState(() => loadPrintFormat(userId));
 
     const [filters, handleFilterChange, resetFilters] = useForm({
         startDate: moment().startOf('month').format('YYYY-MM-DD'),
@@ -103,26 +137,117 @@ const CashMovementsPanel = ({ active = true, usersData = [] }) => {
         }
     }, [filters.startDate, filters.endDate, handleFilterChange]);
 
+    const selectedUser = (Array.isArray(usersData) ? usersData : []).find(user => user.id === filters.userId);
+    const selectedPaymentMethod = paymentMethods.find(method => String(method.id) === String(filters.paymentMethodId));
+    const selectedTypeLabel = typeOptions.find(option => option.value === filters.type)?.label || 'Todos';
+
+    const filterSummary = [
+        `Desde: ${filters.startDate ? moment(filters.startDate).format('DD/MM/YYYY') : 'Todos'}`,
+        `Hasta: ${filters.endDate ? moment(filters.endDate).format('DD/MM/YYYY') : 'Todos'}`,
+        `Tipo: ${selectedTypeLabel}`,
+        `Cajero: ${selectedUser?.username || 'Todos'}`,
+        `Método: ${selectedPaymentMethod?.method || 'Todos'}`
+    ];
+
+    const handlePrint = async (isThermal = false) => {
+        if (isPrinting) return;
+
+        setIsPrinting(true);
+
+        try {
+            const params = new URLSearchParams();
+
+            if (filters.startDate) params.set('start_date', filters.startDate);
+            if (filters.endDate) params.set('end_date', filters.endDate);
+            if (filters.type) params.set('type', filters.type);
+            if (filters.userId) params.set('user_id', filters.userId);
+            if (filters.paymentMethodId) params.set('payment_method_id', filters.paymentMethodId);
+
+            const limit = 100;
+            const maxPages = 50;
+            let currentPage = 1;
+            let totalPages = 1;
+            let allMovements = [];
+            let reportTotals = totals;
+
+            do {
+                params.set('page', String(currentPage));
+                params.set('limit', String(limit));
+
+                const { data: reportData } = await Api.get(`/cash-movements?${params.toString()}`);
+
+                allMovements = allMovements.concat(reportData.movements || []);
+                reportTotals = reportData.totals || reportTotals;
+                totalPages = reportData.pagination?.totalPages || 1;
+                currentPage += 1;
+            } while (currentPage <= totalPages && currentPage <= maxPages);
+
+            printCashMovementsReport({
+                movements: allMovements,
+                totals: reportTotals,
+                filterSummary,
+                businessConfig
+            }, { isThermal });
+
+            if (totalPages > maxPages) {
+                mostrarInfo(`Se imprimieron los primeros ${maxPages * limit} movimientos.`, theme);
+            }
+        } catch (err) {
+            mostrarError(err.response?.data?.message || 'No se pudo generar el reporte de movimientos.', theme);
+        } finally {
+            setIsPrinting(false);
+        }
+    };
+
+    const handleOpenPrintDialog = () => {
+        setPrintFormat(loadPrintFormat(userId));
+        setPrintDialogOpen(true);
+    };
+
+    const handleConfirmPrint = async () => {
+        savePrintFormat(userId, printFormat);
+        setPrintDialogOpen(false);
+        await handlePrint(printFormat === '80mm');
+    };
+
     const renderTotalsCard = (title, value, color) => (
-        <Grid sx={{ width: { xs: '100%', sm: 'clamp(180px, 22%, 240px)' } }}>
-            <StyledCard>
-                <Box sx={{ p: 2 }}>
-                    <Typography variant="body2" color="text.secondary">{title}</Typography>
-                    <Typography variant="h5" sx={{ color, fontWeight: 'bold' }}>
-                        {formatCurrency(value)}
-                    </Typography>
-                </Box>
-            </StyledCard>
-        </Grid>
+        <StyledCard sx={{ height: '100%', minWidth: 0 }}>
+            <Box sx={{ p: { xs: 1.5, sm: 2 }, minWidth: 0 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>
+                    {title}
+                </Typography>
+                <Typography
+                    component="div"
+                    title={formatCurrency(value)}
+                    sx={{
+                        color,
+                        fontWeight: 'bold',
+                        fontSize: { xs: '1.35rem', sm: 'clamp(1.1rem, 2.4vw, 1.6rem)' },
+                        lineHeight: 1.2,
+                        fontVariantNumeric: 'tabular-nums',
+                        overflowWrap: 'anywhere'
+                    }}
+                >
+                    {formatCurrency(value)}
+                </Typography>
+            </Box>
+        </StyledCard>
     );
 
     return (
         <Box>
-            <Grid container spacing={2} justifyContent="center" sx={{ mb: 2 }}>
+            <Box
+                sx={{
+                    display: 'grid',
+                    gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' },
+                    gap: 2,
+                    mb: 2
+                }}
+            >
                 {renderTotalsCard('Total Ingresos', totals.totalIncome, 'success.main')}
                 {renderTotalsCard('Total Egresos', totals.totalExpense, 'error.main')}
                 {renderTotalsCard('Neto', totals.net, 'primary.main')}
-            </Grid>
+            </Box>
 
             <StyledCard sx={{ p: 2, mb: 3 }}>
                 <Typography variant="h6" gutterBottom>Filtros de Movimientos</Typography>
@@ -261,9 +386,21 @@ const CashMovementsPanel = ({ active = true, usersData = [] }) => {
             )}
 
             <StyledCard sx={{ p: 2 }}>
-                <Typography variant="h6" gutterBottom color="text.primary">
-                    Movimientos de Caja
-                </Typography>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1 }}>
+                    <Typography variant="h6" color="text.primary">
+                        Movimientos de Caja
+                    </Typography>
+                    <StyledButton
+                        variant="outlined"
+                        size="small"
+                        startIcon={<PrintIcon />}
+                        onClick={handleOpenPrintDialog}
+                        disabled={isLoading || isPrinting || totalRows === 0}
+                        sx={{ padding: '2px 12px' }}
+                    >
+                        {isPrinting ? 'Preparando...' : 'Imprimir'}
+                    </StyledButton>
+                </Box>
                 <EnhancedTable
                     columns={[
                         { id: 'createdAt', label: 'Fecha', valueGetter: ({ row }) => formatDate(row.createdAt) },
@@ -308,6 +445,36 @@ const CashMovementsPanel = ({ active = true, usersData = [] }) => {
                     }}
                 />
             </StyledCard>
+
+            <StyledDialog
+                open={printDialogOpen}
+                onClose={() => setPrintDialogOpen(false)}
+                maxWidth="xs"
+                fullWidth
+            >
+                <DialogTitle>Formato de impresión</DialogTitle>
+                <DialogContent>
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                        Seleccioná el formato para el reporte de movimientos.
+                    </Typography>
+                    <RadioGroup
+                        row
+                        value={printFormat}
+                        onChange={(event) => setPrintFormat(event.target.value)}
+                    >
+                        <FormControlLabel value="80mm" control={<Radio />} label="80 mm" />
+                        <FormControlLabel value="a4" control={<Radio />} label="A4" />
+                    </RadioGroup>
+                </DialogContent>
+                <DialogActions>
+                    <StyledButton variant="outlined" color="secondary" onClick={() => setPrintDialogOpen(false)}>
+                        Cancelar
+                    </StyledButton>
+                    <StyledButton variant="contained" onClick={handleConfirmPrint} disabled={isPrinting}>
+                        {isPrinting ? 'Preparando...' : 'Imprimir'}
+                    </StyledButton>
+                </DialogActions>
+            </StyledDialog>
         </Box>
     );
 };
@@ -323,7 +490,9 @@ const AutocompleteClearButton = ({ onClick }) => (
 
 CashMovementsPanel.propTypes = {
     active: PropTypes.bool,
-    usersData: PropTypes.array
+    usersData: PropTypes.array,
+    businessConfig: PropTypes.object,
+    userId: PropTypes.oneOfType([PropTypes.string, PropTypes.number])
 };
 
 AutocompleteClearButton.propTypes = {

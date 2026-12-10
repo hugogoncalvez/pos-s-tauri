@@ -768,7 +768,7 @@ const CashAdmin = () => {
             </Box>
 
             <Box sx={{ display: activeTab === 1 ? 'block' : 'none' }}>
-                <CashMovementsPanel active={activeTab === 1} usersData={usersData} />
+                <CashMovementsPanel active={activeTab === 1} usersData={usersData} businessConfig={businessConfig} userId={usuario?.id} />
             </Box>
 
             <CloseCashSessionDialog open={closeDialogOpen} onClose={() => setCloseDialogOpen(false)} selectedSession={selectedSession} handleInitiateClosure={handleInitiateClosure} getUserName={getUserName} isLoading={isInitiatingClosure} />
