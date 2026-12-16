@@ -52,9 +52,7 @@ import { StyledDatePicker } from '../styledComponents/ui/StyledDatePicker';
 
 import { useForm } from '../hooks/useForm';
 import { UseFetchQuery } from '../hooks/useQuery';
-import { useSubmit } from '../hooks/useSubmit';
 import { useCashRegister } from '../hooks/useCashRegister';
-import { useDelete } from '../hooks/useDelete';
 import { confirmAction } from '../functions/ConfirmDelete';
 import { mostrarError } from '../functions/MostrarError';
 import { mostrarExito } from '../functions/mostrarExito';
@@ -66,6 +64,71 @@ import { attachPrintLifecycle } from '../functions/printLifecycle';
 import PurchasesManagerSkeleton from '../styledComponents/skeletons/PurchasesManagerSkeleton';
 
 moment.locale('es');
+
+const extractApiError = (error, fallbackMessage) => {
+    const responseData = error?.response?.data;
+    const data = responseData && typeof responseData === 'object' ? responseData : {};
+    const message = typeof responseData === 'string'
+        ? responseData
+        : data.message || error?.message || fallbackMessage;
+
+    return {
+        status: error?.response?.status || 0,
+        code: data.code || null,
+        data,
+        message
+    };
+};
+
+const buildStockQuantityMap = (items = []) => {
+    const quantities = new Map();
+    const names = new Map();
+
+    items.forEach(item => {
+        const stockId = Number(item.stock_id);
+        const quantity = Number(item.totalPerUnits ?? item.quantity ?? 0);
+        if (!Number.isFinite(stockId) || stockId <= 0 || !Number.isFinite(quantity) || quantity <= 0) {
+            return;
+        }
+        quantities.set(stockId, Number(((quantities.get(stockId) || 0) + quantity).toFixed(3)));
+        if (!names.has(stockId)) {
+            names.set(stockId, item.name || item.stock?.name || 'Producto');
+        }
+    });
+
+    return { quantities, names };
+};
+
+const getProductStockChanges = (original, currentItems) => {
+    const current = buildStockQuantityMap(currentItems);
+    const originalIds = [...original.quantities.keys()];
+    const currentIds = [...current.quantities.keys()];
+    const sameProductIds = originalIds.length === currentIds.length
+        && originalIds.every(stockId => current.quantities.has(stockId));
+
+    if (sameProductIds) {
+        return { changed: false, removed: [], added: [] };
+    }
+
+    const removed = [];
+    const added = [];
+    const allIds = new Set([...original.quantities.keys(), ...current.quantities.keys()]);
+
+    for (const stockId of allIds) {
+        const oldQuantity = original.quantities.get(stockId) || 0;
+        const newQuantity = current.quantities.get(stockId) || 0;
+        const diff = Number((newQuantity - oldQuantity).toFixed(3));
+        const name = current.names.get(stockId) || original.names.get(stockId) || 'Producto';
+
+        if (diff < 0) {
+            removed.push({ stock_id: stockId, name, quantity: Math.abs(diff) });
+        } else if (diff > 0) {
+            added.push({ stock_id: stockId, name, quantity: diff });
+        }
+    }
+
+    return { changed: true, removed, added };
+};
 
 const PurchasesManager = () => {
     const theme = useTheme();
@@ -140,10 +203,18 @@ const PurchasesManager = () => {
     const [openNewProductModal, setOpenNewProductModal] = useState(false);
     const [newProductName, setNewProductName] = useState('');
 
+    // --- Confirmaciones de compras ---
+    const [duplicateDialog, setDuplicateDialog] = useState({ open: false, duplicates: [] });
+    const [productChangeDialog, setProductChangeDialog] = useState({ open: false, removed: [], added: [] });
+    const [deletePaymentsDialog, setDeletePaymentsDialog] = useState({ open: false, purchase: null, payments: [] });
+    const [isSavingPurchase, setIsSavingPurchase] = useState(false);
+    const [isDeletingPurchase, setIsDeletingPurchase] = useState(false);
+
     // --- Refs para manejo de foco ---
     const quantityInputRef = useRef(null);
     const barcodeInputRef = useRef(null); // New ref for barcode input
     const barcodeRequestIdRef = useRef(0); // Descarta respuestas viejas de búsqueda por código
+    const originalPurchaseItemsRef = useRef({ quantities: new Map(), names: new Map() });
 
     // --- Estados para la visibilidad de columnas ---
     const [columnVisibility, setColumnVisibility] = useState({
@@ -331,9 +402,6 @@ const PurchasesManager = () => {
     }, [selectedProduct, kilogramoUnitId]);
 
     // --- Mutaciones ---
-    const { mutateAsync: newPurchase, isLoading: isSaving } = useSubmit('newPurchase');
-    const { mutateAsync: updatePurchase, isLoading: isUpdating } = useSubmit('updatePurchase');
-    const { mutateAsync: deletePurchase, isLoading: isDeleting } = useDelete('deletePurchase');
 
     // --- Efectos ---
     useEffect(() => {
@@ -357,6 +425,9 @@ const PurchasesManager = () => {
 
     // --- Handlers de UI ---
     const handleOpenPurchaseModal = (purchase = null) => {
+        setDuplicateDialog({ open: false, duplicates: [] });
+        setProductChangeDialog({ open: false, removed: [], added: [] });
+
         if (purchase) {
             setIsEditingPurchase(true);
             // Formatear createdAt a YYYY-MM-DD para el formulario (input type="date")
@@ -365,7 +436,7 @@ const PurchasesManager = () => {
                 createdAt: moment.utc(purchase.createdAt).format('YYYY-MM-DD')
             });
             setInitialPayment({ amount: '', payment_method: 'efectivo', affect_cash: true });
-            setTempItems((purchase.details || []).map(detail => {
+            const mappedItems = (purchase.details || []).map(detail => {
                 const product = detail.stock; // The backend now sends the necessary stock info
                 const hasLineTotal = detail.line_total !== null && detail.line_total !== undefined && detail.line_total !== '';
                 const lineTotal = hasLineTotal
@@ -383,7 +454,9 @@ const PurchasesManager = () => {
                     quantity: parseFloat(detail.quantity),
                     totalPerUnits: parseFloat(detail.quantity)
                 };
-            }) || []);
+            });
+            setTempItems(mappedItems);
+            originalPurchaseItemsRef.current = buildStockQuantityMap(mappedItems);
         } else {
             setIsEditingPurchase(false);
             setPurchaseValues({ createdAt: moment().format('YYYY-MM-DD'), supplier_id: null, payment_condition: 'cuenta corriente' });
@@ -392,6 +465,7 @@ const PurchasesManager = () => {
             setTempItems([]);
             setEditingItemIndex(null);
             setSelectedProduct(null);
+            originalPurchaseItemsRef.current = { quantities: new Map(), names: new Map() };
         }
         setModalError('');
         setPurchaseModalOpen(true);
@@ -401,6 +475,8 @@ const PurchasesManager = () => {
         barcodeRequestIdRef.current += 1; // Invalida búsquedas pendientes al cerrar
         setPurchaseModalOpen(false);
         setBarcodeInput(''); // Clear barcode input on modal close
+        setProductChangeDialog({ open: false, removed: [], added: [] });
+        setDuplicateDialog({ open: false, duplicates: [] });
     }, []);
 
     const handleShowDetails = (purchase) => {
@@ -424,16 +500,54 @@ const PurchasesManager = () => {
         setDetailsModalOpen(true);
     };
 
+    const performDeletePurchase = async (purchase, confirmVoidPayments = false) => {
+        if (!purchase || isDeletingPurchase) return;
+        setIsDeletingPurchase(true);
+        mostrarCarga(
+            confirmVoidPayments ? 'Anulando pagos y eliminando compra...' : 'Eliminando compra...',
+            theme
+        );
+
+        try {
+            const response = await Api.delete(`/delPurchase/${purchase.id}`, {
+                data: confirmVoidPayments ? { confirmVoidPayments: true } : {}
+            });
+            Swal.close();
+            await Promise.allSettled([refetchPurchases(), reStock()]);
+            mostrarExito(response.data?.message || 'Compra eliminada con éxito!', theme);
+        } catch (error) {
+            Swal.close();
+            const apiError = extractApiError(error, 'Hubo un error al eliminar la compra.');
+            if (
+                apiError.status === 409
+                && apiError.code === 'PURCHASE_ACTIVE_PAYMENTS_CONFIRMATION_REQUIRED'
+                && apiError.data?.canVoidAndDelete
+            ) {
+                setDeletePaymentsDialog({
+                    open: true,
+                    purchase,
+                    payments: Array.isArray(apiError.data.payments) ? apiError.data.payments : []
+                });
+                return;
+            }
+            mostrarError(apiError.message, theme);
+        } finally {
+            setIsDeletingPurchase(false);
+        }
+    };
+
     const handleDeletePurchase = (purchase) => {
         confirmAction(async () => {
-            try {
-                await deletePurchase({ url: '/delPurchase', id: purchase.id });
-                mostrarExito('Compra eliminada con éxito!', theme);
-                refetchPurchases();
-            } catch (error) {
-                mostrarError(error.response?.data?.message || 'Hubo un error al eliminar la compra.', theme);
-            }
-        }, () => { }, '¿Estás seguro de eliminar esta compra?', theme); // Pasar onDenied como función vacía y el mensaje
+            await performDeletePurchase(purchase, false);
+        }, () => {}, '¿Estás seguro de eliminar esta compra?', theme);
+    };
+
+    const handleConfirmVoidPaymentsAndDelete = async () => {
+        const purchase = deletePaymentsDialog.purchase;
+        setDeletePaymentsDialog({ open: false, purchase: null, payments: [] });
+        if (purchase) {
+            await performDeletePurchase(purchase, true);
+        }
     };
 
     // Al cambiar de producto se limpian los campos del ítem para no arrastrar
@@ -568,7 +682,9 @@ const PurchasesManager = () => {
         }
     };
 
-    const handleSavePurchase = async () => {
+    const handleSavePurchase = async (options = {}) => {
+        if (isSavingPurchase) return;
+
         if (tempItems.length === 0) {
             setModalError('Debes agregar al menos un item a la compra.');
             return;
@@ -611,6 +727,22 @@ const PurchasesManager = () => {
             setModalError('Para registrar un pago inicial debe seleccionar un proveedor registrado.');
             return;
         }
+
+        if (isEditingPurchase && !options.productChangeConfirmed) {
+            const changes = getProductStockChanges(originalPurchaseItemsRef.current, tempItems);
+            if (changes.changed) {
+                setModalError('');
+                setProductChangeDialog({
+                    open: true,
+                    removed: changes.removed,
+                    added: changes.added
+                });
+                return;
+            }
+        }
+
+        setModalError('');
+        setIsSavingPurchase(true);
         mostrarCarga('Guardando Compra...', theme);
 
         const purchaseData = {
@@ -619,6 +751,7 @@ const PurchasesManager = () => {
             supplier: finalSupplier,
             supplier_id,
             cost: totalCost,
+            ...(options.confirmDuplicate ? { confirmDuplicate: true } : {}),
             ...(isEditingPurchase ? {} : {
                 payment_condition: derivedCondition,
                 initial_payments: paymentAmount > 0 ? [{
@@ -641,14 +774,12 @@ const PurchasesManager = () => {
 
         try {
             if (isEditingPurchase) {
-                await updatePurchase({ url: `/purchases/${purchaseValues.id}`, values: purchaseData, method: 'put', showSuccessAlert: false });
+                await Api.put(`/purchases/${purchaseValues.id}`, purchaseData);
             } else {
-                await newPurchase({ url: '/purchases/full', values: purchaseData, showSuccessAlert: false });
+                await Api.post('/purchases/full', purchaseData);
             }
 
-            await refetchPurchases();
-            await reStock();
-
+            await Promise.allSettled([refetchPurchases(), reStock()]);
             Swal.close();
             mostrarExito('Compra guardada con éxito!', theme);
 
@@ -658,13 +789,46 @@ const PurchasesManager = () => {
             setEditingItemIndex(null);
             setSelectedProduct(null);
             setModalError('');
+            setDuplicateDialog({ open: false, duplicates: [] });
+            originalPurchaseItemsRef.current = { quantities: new Map(), names: new Map() };
             handleClosePurchaseModal();
 
         } catch (error) {
             Swal.close();
+            const apiError = extractApiError(error, 'Hubo un error al guardar la compra.');
             console.error('handleSavePurchase: Caught an error!', error);
-            setModalError(error.response?.data?.message || 'Hubo un error al guardar la compra.');
+
+            if (apiError.status === 409 && apiError.code === 'DUPLICATE_PURCHASE_CONFIRMATION_REQUIRED') {
+                setModalError('');
+                setDuplicateDialog({
+                    open: true,
+                    duplicates: Array.isArray(apiError.data.duplicates) ? apiError.data.duplicates : []
+                });
+                return;
+            }
+
+            setModalError(apiError.message);
+        } finally {
+            setIsSavingPurchase(false);
         }
+    };
+
+    const handleConfirmProductChange = async () => {
+        setProductChangeDialog({ open: false, removed: [], added: [] });
+        await handleSavePurchase({ productChangeConfirmed: true });
+    };
+
+    const handleCancelProductChange = () => {
+        setProductChangeDialog({ open: false, removed: [], added: [] });
+    };
+
+    const handleConfirmDuplicate = async () => {
+        setDuplicateDialog({ open: false, duplicates: [] });
+        await handleSavePurchase({ confirmDuplicate: true, productChangeConfirmed: true });
+    };
+
+    const handleCancelDuplicate = () => {
+        setDuplicateDialog({ open: false, duplicates: [] });
     };
 
     // --- Columnas y formato ---
@@ -690,7 +854,7 @@ const PurchasesManager = () => {
                         </IconButton>
                     </Tooltip>
                     <Tooltip title='Eliminar Compra'>
-                        <IconButton size='small' color='warning' onClick={() => handleDeletePurchase(row)}>
+                        <IconButton size='small' color='warning' onClick={() => handleDeletePurchase(row)} disabled={isDeletingPurchase}>
                             <DeleteForeverIcon fontSize='small' />
                         </IconButton>
                     </Tooltip>
@@ -1127,8 +1291,108 @@ const PurchasesManager = () => {
                     </Box>
                 </DialogContent>
                 <DialogActions sx={{ p: 2, backgroundColor: 'background.dialog' }}>
-                    <StyledButton variant="contained" color="primary" onClick={handleSavePurchase} disabled={isSaving || isUpdating}>{isSaving || isUpdating ? <CircularProgress size={24} /> : 'Guardar Compra'}</StyledButton>
+                    <StyledButton variant="contained" color="primary" onClick={() => handleSavePurchase()} disabled={isSavingPurchase}>{isSavingPurchase ? <CircularProgress size={24} /> : 'Guardar Compra'}</StyledButton>
                     <StyledButton variant="outlined" color="secondary" onClick={handleClosePurchaseModal} sx={{ padding: '2px 12px', ml: 2 }}>Cancelar</StyledButton>
+                </DialogActions>
+            </StyledDialog>
+
+            <StyledDialog open={duplicateDialog.open} onClose={handleCancelDuplicate} maxWidth="md" fullWidth>
+                <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'background.dialog', color: 'text.primary' }}>
+                    Compra duplicada detectada
+                    <IconButton onClick={handleCancelDuplicate}><CloseIcon color="error" /></IconButton>
+                </DialogTitle>
+                <DialogContent sx={{ backgroundColor: 'background.dialog' }}>
+                    <Alert severity="warning" sx={{ mb: 2 }}>
+                        Ya existe una compra con los mismos datos. Revisala antes de guardar o confirmá que querés cargarla igual.
+                    </Alert>
+                    <Box sx={{ maxHeight: 420, overflowY: 'auto' }}>
+                        {duplicateDialog.duplicates.map((duplicate) => (
+                            <Paper key={duplicate.id} variant="outlined" sx={{ p: 2, mb: 2, backgroundColor: 'background.paper' }}>
+                                <Typography variant="subtitle1"><strong>Compra #{duplicate.id}</strong></Typography>
+                                <Typography variant="body2">
+                                    Fecha: {moment.utc(duplicate.createdAt).format('DD/MM/YYYY')} · Factura: {duplicate.factura || 'S/N'} · Total: {formatCurrency(duplicate.cost)}
+                                </Typography>
+                                <Typography variant="body2">Proveedor: {duplicate.supplier}</Typography>
+                                <Box sx={{ mt: 1 }}>
+                                    {(duplicate.items || []).map((item, index) => (
+                                        <Typography key={`${duplicate.id}-${item.stock_id}-${index}`} variant="body2">
+                                            • {item.name} x {formatQuantity(item.quantity)} — {formatCurrency(item.line_total)}
+                                        </Typography>
+                                    ))}
+                                </Box>
+                            </Paper>
+                        ))}
+                    </Box>
+                </DialogContent>
+                <DialogActions sx={{ p: 2, backgroundColor: 'background.dialog' }}>
+                    <StyledButton variant="outlined" color="secondary" onClick={handleCancelDuplicate}>Volver a revisar</StyledButton>
+                    <StyledButton variant="contained" color="warning" onClick={handleConfirmDuplicate}>Guardar igual</StyledButton>
+                </DialogActions>
+            </StyledDialog>
+
+            <StyledDialog open={productChangeDialog.open} onClose={handleCancelProductChange} maxWidth="sm" fullWidth>
+                <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'background.dialog', color: 'text.primary' }}>
+                    Confirmar cambio de producto
+                    <IconButton onClick={handleCancelProductChange}><CloseIcon color="error" /></IconButton>
+                </DialogTitle>
+                <DialogContent sx={{ backgroundColor: 'background.dialog' }}>
+                    <Alert severity="warning" sx={{ mb: 2 }}>
+                        Estás cambiando los productos de esta compra. Se actualizará el stock:
+                    </Alert>
+                    {productChangeDialog.removed.length > 0 && (
+                        <Box sx={{ mb: 2 }}>
+                            <Typography variant="subtitle2" gutterBottom>Se restará del stock:</Typography>
+                            {productChangeDialog.removed.map((item) => (
+                                <Typography key={`removed-${item.stock_id}`} variant="body2">
+                                    • {item.name}: {formatQuantity(item.quantity)}
+                                </Typography>
+                            ))}
+                        </Box>
+                    )}
+                    {productChangeDialog.added.length > 0 && (
+                        <Box sx={{ mb: 2 }}>
+                            <Typography variant="subtitle2" gutterBottom>Se sumará al stock:</Typography>
+                            {productChangeDialog.added.map((item) => (
+                                <Typography key={`added-${item.stock_id}`} variant="body2">
+                                    • {item.name}: {formatQuantity(item.quantity)}
+                                </Typography>
+                            ))}
+                        </Box>
+                    )}
+                    <Alert severity="info">También se recalculará el costo de los productos afectados.</Alert>
+                </DialogContent>
+                <DialogActions sx={{ p: 2, backgroundColor: 'background.dialog' }}>
+                    <StyledButton variant="outlined" color="secondary" onClick={handleCancelProductChange}>Volver</StyledButton>
+                    <StyledButton variant="contained" color="primary" onClick={handleConfirmProductChange}>Confirmar y guardar</StyledButton>
+                </DialogActions>
+            </StyledDialog>
+
+            <StyledDialog open={deletePaymentsDialog.open} onClose={() => setDeletePaymentsDialog({ open: false, purchase: null, payments: [] })} maxWidth="sm" fullWidth>
+                <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'background.dialog', color: 'text.primary' }}>
+                    Anular pagos y eliminar compra
+                    <IconButton onClick={() => setDeletePaymentsDialog({ open: false, purchase: null, payments: [] })}><CloseIcon color="error" /></IconButton>
+                </DialogTitle>
+                <DialogContent sx={{ backgroundColor: 'background.dialog' }}>
+                    <Alert severity="warning" sx={{ mb: 2 }}>
+                        Esta compra tiene {deletePaymentsDialog.payments.length} pago(s) activo(s) por {formatCurrency(deletePaymentsDialog.payments.reduce((total, payment) => total + Number(payment.amount || 0), 0))}. Si continuás, se anularán y luego se eliminará la compra.
+                    </Alert>
+                    {deletePaymentsDialog.payments.map((payment) => {
+                        const methodLabel = manualPaymentMethods.find((method) => method.value === payment.payment_method)?.label
+                            || payment.payment_method
+                            || 'Otro';
+                        return (
+                            <Typography key={`payment-${payment.id}`} variant="body2">
+                                • Pago #{payment.id}: {formatCurrency(payment.amount)} - {methodLabel}
+                            </Typography>
+                        );
+                    })}
+                    <Alert severity="info" sx={{ mt: 2 }}>
+                        Los pagos quedarán registrados como anulados. Si la caja asociada está cerrada, la operación será rechazada.
+                    </Alert>
+                </DialogContent>
+                <DialogActions sx={{ p: 2, backgroundColor: 'background.dialog' }}>
+                    <StyledButton variant="outlined" color="secondary" onClick={() => setDeletePaymentsDialog({ open: false, purchase: null, payments: [] })}>Cancelar</StyledButton>
+                    <StyledButton variant="contained" color="error" onClick={handleConfirmVoidPaymentsAndDelete}>Anular pagos y eliminar compra</StyledButton>
                 </DialogActions>
             </StyledDialog>
 

@@ -320,6 +320,304 @@ const getPurchaseActivePaymentSummary = async (purchaseId, transaction) => {
     };
 };
 
+const normalizePurchaseInvoice = (value) => String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+
+const purchaseHasNoInvoice = (normalizedInvoice) => !normalizedInvoice || normalizedInvoice === 'S/N';
+
+const getPurchaseDateKey = (value) => {
+    if (!value) return '';
+    const date = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+};
+
+const buildPurchaseItemsSignature = (items = []) => {
+    const quantities = new Map();
+    for (const item of items) {
+        const stockId = Number(item.stock_id);
+        const quantity = Number(item.quantity ?? item.totalPerUnits ?? 0);
+        if (!Number.isFinite(stockId) || !Number.isFinite(quantity) || quantity <= 0) continue;
+        quantities.set(stockId, Number(((quantities.get(stockId) || 0) + quantity).toFixed(3)));
+    }
+    return [...quantities.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([stockId, quantity]) => `${stockId}:${quantity}`)
+        .join('|');
+};
+
+const serializeDuplicatePurchase = (purchase) => ({
+    id: purchase.id,
+    createdAt: purchase.createdAt,
+    factura: purchase.factura || 'S/N',
+    supplier: purchase.supplier_name_snapshot || purchase.supplier || purchase.supplierMaster?.nombre || '',
+    cost: roundMoney(Number(purchase.cost || 0)),
+    payment_condition: purchase.payment_condition,
+    items: (purchase.details || []).map(detail => ({
+        stock_id: detail.stock_id,
+        name: detail.stock?.name || 'Producto eliminado',
+        quantity: Number(detail.quantity || 0),
+        cost: Number(detail.cost || 0),
+        line_total: detail.line_total === null || detail.line_total === undefined
+            ? roundMoney(Number(detail.quantity || 0) * Number(detail.cost || 0))
+            : roundMoney(Number(detail.line_total))
+    }))
+});
+
+const findDuplicatePurchasesForRequest = async ({
+    supplierId,
+    invoice,
+    dateValue,
+    total,
+    items,
+    excludePurchaseId = null,
+    transaction
+}) => {
+    const normalizedInvoice = normalizePurchaseInvoice(invoice);
+    const noInvoice = purchaseHasNoInvoice(normalizedInvoice);
+    const dateKey = getPurchaseDateKey(dateValue);
+    const itemsSignature = buildPurchaseItemsSignature(items);
+    const roundedTotal = roundMoney(Number(total || 0));
+
+    const where = { supplier_id: supplierId };
+    if (excludePurchaseId !== null && excludePurchaseId !== undefined) {
+        where.id = { [Op.ne]: excludePurchaseId };
+    }
+
+    if (!noInvoice) {
+        const compactInvoice = normalizedInvoice.replace(/\s+/g, '');
+        where[Op.and] = [
+            db.where(
+                db.fn('UPPER', db.fn('REPLACE', db.col('factura'), ' ', '')),
+                compactInvoice
+            )
+        ];
+    } else if (dateKey) {
+        const rangeStart = new Date(`${dateKey}T00:00:00.000Z`);
+        const rangeEnd = new Date(`${dateKey}T23:59:59.999Z`);
+        rangeStart.setUTCDate(rangeStart.getUTCDate() - 1);
+        rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 1);
+        where.createdAt = { [Op.between]: [rangeStart, rangeEnd] };
+    }
+
+    const candidates = await PurchaseModel.findAll({
+        where,
+        attributes: ['id', 'createdAt', 'factura', 'supplier', 'supplier_id', 'supplier_name_snapshot', 'cost', 'payment_condition'],
+        include: [{
+            model: PurchasesDetailsModel,
+            as: 'details',
+            required: false,
+            include: [{
+                model: StockModel,
+                as: 'stock',
+                attributes: ['id', 'name']
+            }]
+        }],
+        order: [['createdAt', 'DESC'], ['id', 'DESC']],
+        transaction
+    });
+
+    const duplicates = candidates.filter(candidate => {
+        const candidateInvoice = normalizePurchaseInvoice(candidate.factura);
+        if (!noInvoice) {
+            return candidateInvoice === normalizedInvoice;
+        }
+
+        if (!purchaseHasNoInvoice(candidateInvoice)) return false;
+        if (getPurchaseDateKey(candidate.createdAt) !== dateKey) return false;
+        if (Math.abs(roundMoney(Number(candidate.cost || 0)) - roundedTotal) > 0.01) return false;
+        return buildPurchaseItemsSignature(candidate.details || []) === itemsSignature;
+    });
+
+    return duplicates.map(serializeDuplicatePurchase);
+};
+
+const recalculateStockCostsFromLatestPurchase = async (stockIds, transaction) => {
+    const uniqueIds = [...new Set((stockIds || []).map(id => Number(id)).filter(id => Number.isFinite(id)))];
+    for (const stockId of uniqueIds) {
+        const stockItem = await StockModel.findByPk(stockId, { transaction });
+        if (!stockItem) continue;
+
+        const latestDetail = await PurchasesDetailsModel.findOne({
+            where: { stock_id: stockId },
+            include: [{
+                model: PurchaseModel,
+                as: 'purchase',
+                attributes: [],
+                required: true
+            }],
+            order: [
+                [{ model: PurchaseModel, as: 'purchase' }, 'createdAt', 'DESC'],
+                [{ model: PurchaseModel, as: 'purchase' }, 'id', 'DESC'],
+                ['id', 'DESC']
+            ],
+            transaction
+        });
+
+        const rawCost = latestDetail?.cost;
+        const nextCost = rawCost !== null && rawCost !== undefined && Number.isFinite(Number(rawCost))
+            ? Number(rawCost)
+            : null;
+        await stockItem.update({ cost: nextCost }, { transaction });
+    }
+};
+
+const getPurchaseActivePaymentsForDeletion = async (purchaseId, transaction) => {
+    const allocationsForPurchase = await SupplierPaymentAllocationModel.findAll({
+        attributes: ['supplier_payment_id'],
+        where: { purchase_id: purchaseId },
+        transaction
+    });
+    const directPayments = await SupplierPaymentsModel.findAll({
+        attributes: ['id'],
+        where: { purchase_id: purchaseId, voided_at: null },
+        raw: true,
+        transaction
+    });
+
+    const paymentIds = [...new Set([
+        ...allocationsForPurchase.map(allocation => Number(allocation.supplier_payment_id)),
+        ...directPayments.map(payment => Number(payment.id))
+    ].filter(Number.isFinite))];
+
+    if (paymentIds.length === 0) return [];
+
+    const payments = await SupplierPaymentsModel.findAll({
+        where: { id: { [Op.in]: paymentIds }, voided_at: null },
+        order: [['id', 'ASC']],
+        lock: transaction.LOCK.UPDATE,
+        transaction
+    });
+    if (payments.length === 0) return [];
+
+    const activePaymentIds = payments.map(payment => Number(payment.id));
+    const allAllocations = await SupplierPaymentAllocationModel.findAll({
+        where: { supplier_payment_id: { [Op.in]: activePaymentIds } },
+        transaction
+    });
+    const allocationsByPayment = new Map(activePaymentIds.map(id => [id, []]));
+    allAllocations.forEach(allocation => {
+        const paymentId = Number(allocation.supplier_payment_id);
+        if (allocationsByPayment.has(paymentId)) {
+            allocationsByPayment.get(paymentId).push(allocation);
+        }
+    });
+
+    return payments.map(payment => {
+        const paymentId = Number(payment.id);
+        const paymentAllocations = allocationsByPayment.get(paymentId) || [];
+        const paymentAmount = roundMoney(Number(payment.amount || 0));
+        const allocationTotal = roundMoney(paymentAllocations.reduce(
+            (sum, allocation) => sum + Number(allocation.amount || 0),
+            0
+        ));
+        const directMatchesPurchase = payment.purchase_id === null
+            || payment.purchase_id === undefined
+            || Number(payment.purchase_id) === Number(purchaseId);
+        const allAllocationsToPurchase = paymentAllocations.length > 0 && paymentAllocations.every(allocation => (
+            allocation.target_type === 'purchase'
+            && Number(allocation.purchase_id) === Number(purchaseId)
+        ));
+        const allocationsMatchAmount = Math.abs(allocationTotal - paymentAmount) <= 0.01;
+        const isExclusive = directMatchesPurchase && (
+            paymentAllocations.length === 0
+                ? Number(payment.purchase_id) === Number(purchaseId)
+                : allAllocationsToPurchase && allocationsMatchAmount
+        );
+
+        return {
+            payment,
+            isExclusive
+        };
+    });
+};
+
+const serializePurchasePaymentForDeletion = ({ payment, isExclusive }) => ({
+    id: Number(payment.id),
+    amount: roundMoney(Number(payment.amount || 0)),
+    payment_method: payment.payment_method,
+    payment_date: payment.payment_date,
+    is_exclusive: isExclusive,
+    shared: !isExclusive
+});
+
+const getUserPermissionsFromRequest = (req) => {
+    const permissions = req.session?.usuario?.permisos ?? req.usuario?.permisos ?? [];
+    return Array.isArray(permissions) ? permissions : [];
+};
+
+const voidSupplierPaymentInTransaction = async ({ req, transaction, supplier, payment, reason }) => {
+    if (!payment) {
+        throw new ValidationError('Pago no encontrado', 404);
+    }
+    if (payment.voided_at) {
+        throw new ValidationError('El pago ya está anulado.');
+    }
+
+    let voidCashMovementId = null;
+    if (payment.cash_movement_id) {
+        const movement = await CashSessionMovementModel.findByPk(payment.cash_movement_id, { transaction });
+        const session = movement
+            ? await CashSessionsModel.findByPk(movement.cash_session_id, { transaction })
+            : null;
+
+        if (!movement || !session || session.status !== 'abierta') {
+            throw new ValidationError('No se puede anular el pago porque la caja asociada está cerrada.');
+        }
+
+        const reverseMovement = await CashSessionMovementModel.create({
+            cash_session_id: movement.cash_session_id,
+            user_id: req.usuario.id,
+            type: 'ingreso',
+            amount: payment.amount,
+            description: `Anulación pago proveedor ${supplier.nombre} - Pago #${payment.id}`
+        }, { transaction });
+        voidCashMovementId = reverseMovement.id;
+
+        await logAudit({
+            user_id: req.usuario.id,
+            action: 'CASH_INCOME',
+            entity_type: 'cash_session',
+            entity_id: movement.cash_session_id,
+            session_id: movement.cash_session_id,
+            new_values: { amount: payment.amount, description: `Anulación pago proveedor ${supplier.nombre}` },
+            details: `Ingreso de efectivo por anulación de pago a proveedor ${supplier.nombre}.`
+        }, req, transaction);
+    }
+
+    await payment.update({
+        voided_at: new Date(),
+        voided_by: req.usuario?.nombre || req.usuario?.username || 'Sistema',
+        voided_by_id: req.usuario?.id || null,
+        void_reason: String(reason || '').trim() || null,
+        void_cash_movement_id: voidCashMovementId
+    }, { transaction });
+
+    const affectedPurchases = await markChequeVoidedPurchasesAsCurrentAccount(
+        payment,
+        req,
+        transaction
+    );
+
+    await logAudit({
+        user_id: req.usuario.id,
+        action: 'ANULAR_PAGO_PROVEEDOR',
+        entity_type: 'supplier_payment',
+        entity_id: payment.id,
+        session_id: payment.cash_session_id || null,
+        old_values: { amount: payment.amount, payment_method: payment.payment_method },
+        new_values: {
+            voided_at: payment.voided_at,
+            reason: payment.void_reason,
+            affected_purchases: affectedPurchases
+        },
+        details: `Se anuló el pago #${payment.id} del proveedor ${supplier.nombre}.`
+    }, req, transaction);
+
+    return { payment, affectedPurchases };
+};
+
 const markChequeVoidedPurchasesAsCurrentAccount = async (payment, req, transaction) => {
     if (normalizePaymentMethod(payment.payment_method) !== 'cheque') return [];
 
@@ -999,6 +1297,24 @@ export const createFullPurchase = async (req, res) => {
             ? (hasCheque ? 'cheque' : 'contado')
             : 'cuenta corriente';
 
+        const confirmDuplicate = normalizeBooleanFlag(req.body?.confirmDuplicate, false);
+        const duplicateCandidates = await findDuplicatePurchasesForRequest({
+            supplierId: supplierRecord.id,
+            invoice: factura,
+            dateValue: createdAt,
+            total,
+            items: normalizedItems,
+            transaction
+        });
+        if (duplicateCandidates.length > 0 && !confirmDuplicate) {
+            await transaction.rollback();
+            return res.status(409).json({
+                code: 'DUPLICATE_PURCHASE_CONFIRMATION_REQUIRED',
+                message: 'Ya existe una compra con los mismos datos. Revisala o confirmá que querés guardarla igual.',
+                duplicates: duplicateCandidates
+            });
+        }
+
         const newPurchase = await PurchaseModel.create({
             createdAt,
             factura,
@@ -1031,12 +1347,11 @@ export const createFullPurchase = async (req, res) => {
                     by: quantity,
                     transaction
                 });
-                await stockItem.update({
-                    cost: unitCost
-                }, { transaction });
                 affectedStockIds.add(stock_id);
             }
         }
+
+        await recalculateStockCostsFromLatestPurchase([...affectedStockIds], transaction);
 
         for (const payment of initialPayments) {
             await createSupplierPaymentWithCash({
@@ -1066,7 +1381,9 @@ export const createFullPurchase = async (req, res) => {
                 supplier_id: supplierRecord?.id || null,
                 cost: total,
                 payment_condition: derivedCondition,
-                initial_paid: initialPaid
+                initial_paid: initialPaid,
+                duplicate_confirmed: confirmDuplicate && duplicateCandidates.length > 0,
+                duplicate_candidates: duplicateCandidates.map(purchase => purchase.id)
             },
             details: `Se creó la compra con factura ${factura} del proveedor ${supplierName} por un total de ${total}. Condición: ${derivedCondition}.`
         }, req);
@@ -1206,23 +1523,92 @@ export const getPurchaseDetails = async (req, res) => {
 export const deletePurchase = async (req, res) => {
     const transaction = await db.transaction();
     try {
-        const purchaseId = req.params.id;
-
-        const activePaymentSummary = await getPurchaseActivePaymentSummary(purchaseId, transaction);
-        if (activePaymentSummary.activePaymentCount > 0) {
-            await transaction.rollback();
-            return res.status(400).json({
-                message: 'No se puede eliminar la compra porque tiene pagos activos. Anule los pagos primero.'
-            });
+        const purchaseId = Number(req.params.id);
+        const purchase = await PurchaseModel.findByPk(purchaseId, {
+            transaction,
+            lock: transaction.LOCK.UPDATE
+        });
+        if (!purchase) {
+            throw new ValidationError('Compra no encontrada', 404);
         }
 
-        // 1. Obtener los detalles de la compra antes de eliminarla
         const purchaseDetails = await PurchasesDetailsModel.findAll({
             where: { purchasesId: purchaseId },
             transaction
         });
+        const activePaymentEntries = await getPurchaseActivePaymentsForDeletion(purchaseId, transaction);
+        const confirmVoidPayments = normalizeBooleanFlag(req.body?.confirmVoidPayments, false);
 
-        // 2. Revertir el stock de cada producto (decrementarlo)
+        if (activePaymentEntries.length > 0) {
+            const serializedPayments = activePaymentEntries.map(serializePurchasePaymentForDeletion);
+            const sharedPayments = activePaymentEntries.filter(entry => !entry.isExclusive);
+
+            if (sharedPayments.length > 0) {
+                await transaction.rollback();
+                return res.status(409).json({
+                    code: 'PURCHASE_HAS_SHARED_PAYMENTS',
+                    message: 'No se puede eliminar la compra porque tiene pagos compartidos con otras compras o deuda inicial. Anulá esos pagos desde Proveedores y volvé a intentar.',
+                    canVoidAndDelete: false,
+                    payments: serializedPayments
+                });
+            }
+
+            const userPermissions = getUserPermissionsFromRequest(req);
+            if (!userPermissions.includes('accion_anular_pago_proveedor')) {
+                await transaction.rollback();
+                return res.status(403).json({
+                    code: 'VOID_PAYMENT_PERMISSION_REQUIRED',
+                    message: 'No tenés permiso para anular los pagos activos de esta compra. Un usuario habilitado debe anularlos desde Proveedores antes de eliminarla.',
+                    canVoidAndDelete: false,
+                    payments: serializedPayments
+                });
+            }
+
+            if (!confirmVoidPayments) {
+                await transaction.rollback();
+                return res.status(409).json({
+                    code: 'PURCHASE_ACTIVE_PAYMENTS_CONFIRMATION_REQUIRED',
+                    message: 'La compra tiene pagos activos. Si continuás, se anularán esos pagos y luego se eliminará la compra.',
+                    canVoidAndDelete: true,
+                    payments: serializedPayments
+                });
+            }
+        }
+
+        const voidedPayments = [];
+        if (activePaymentEntries.length > 0) {
+            const normalizedInvoice = normalizePurchaseInvoice(purchase.factura);
+            const reason = `Eliminación de compra #${purchase.id}${!purchaseHasNoInvoice(normalizedInvoice) ? ` (Factura ${purchase.factura})` : ''}`;
+
+            for (const entry of activePaymentEntries) {
+                const supplier = await SupplierModel.findByPk(entry.payment.supplier_id, { transaction });
+                if (!supplier) {
+                    throw new ValidationError('Proveedor del pago no encontrado', 404);
+                }
+                await voidSupplierPaymentInTransaction({
+                    req,
+                    transaction,
+                    supplier,
+                    payment: entry.payment,
+                    reason
+                });
+                voidedPayments.push(serializePurchasePaymentForDeletion(entry));
+            }
+        }
+
+        await SupplierPaymentsModel.update(
+            { purchase_id: null },
+            { where: { purchase_id: purchaseId }, transaction }
+        );
+        await SupplierPaymentAllocationModel.destroy({
+            where: { purchase_id: purchaseId },
+            transaction
+        });
+        await PurchaseConditionChangeModel.destroy({
+            where: { purchase_id: purchaseId },
+            transaction
+        });
+
         const affectedStockIds = new Set();
         for (const detail of purchaseDetails) {
             const stockItem = await StockModel.findByPk(detail.stock_id, { transaction });
@@ -1235,15 +1621,49 @@ export const deletePurchase = async (req, res) => {
             }
         }
 
-        // 3. Eliminar la cabecera de la compra (esto debería cascadear a los detalles si la asociación está bien configurada)
+        await PurchasesDetailsModel.destroy({
+            where: { purchasesId: purchaseId },
+            transaction
+        });
         await PurchaseModel.destroy({
             where: { id: purchaseId },
             transaction
         });
+        await recalculateStockCostsFromLatestPurchase([...affectedStockIds], transaction);
+
+        await logAudit({
+            user_id: req.usuario?.id,
+            action: 'ELIMINAR_COMPRA',
+            entity_type: 'purchase',
+            entity_id: purchaseId,
+            old_values: {
+                factura: purchase.factura,
+                supplier: purchase.supplier_name_snapshot || purchase.supplier,
+                supplier_id: purchase.supplier_id,
+                cost: roundMoney(Number(purchase.cost || 0)),
+                payment_condition: purchase.payment_condition,
+                stock_affected: [...affectedStockIds],
+                voided_payment_ids: voidedPayments.map(payment => payment.id)
+            },
+            new_values: {
+                stock_reverted: true,
+                voided_payments: voidedPayments.map(payment => ({
+                    id: payment.id,
+                    amount: payment.amount,
+                    payment_method: payment.payment_method
+                }))
+            },
+            details: `Se eliminó la compra #${purchaseId}${purchase.factura ? ` (Factura ${purchase.factura})` : ''} y se actualizó el stock.`
+        }, req, transaction);
 
         await transaction.commit();
         void logLowStockAlerts([...affectedStockIds], req.usuario?.id || req.user?.id);
-        res.json({ message: 'Registro eliminado correctamente y stock actualizado.' });
+        res.json({
+            message: voidedPayments.length > 0
+                ? `Compra eliminada correctamente, stock actualizado y ${voidedPayments.length} pago(s) anulado(s).`
+                : 'Registro eliminado correctamente y stock actualizado.',
+            voided_payments: voidedPayments
+        });
     } catch (error) {
         if (!transaction.finished) {
             await transaction.rollback();
@@ -1315,24 +1735,52 @@ export const updatePurchase = async (req, res) => {
         });
         const allStockIds = new Set([...oldDetailsMap.keys(), ...newDetailsMap.keys()]);
         const changedStockIds = new Set();
+        const stockIdsForCostRecalc = new Set();
+
+        const normalizedCurrentInvoice = normalizePurchaseInvoice(currentPurchase.factura);
+        const normalizedNextInvoice = normalizePurchaseInvoice(factura);
+        const noInvoiceNext = purchaseHasNoInvoice(normalizedNextInvoice);
+        const shouldCheckDuplicate = Number(currentPurchase.supplier_id || 0) !== Number(supplierRecord.id)
+            || normalizedCurrentInvoice !== normalizedNextInvoice
+            || (noInvoiceNext && (
+                getPurchaseDateKey(currentPurchase.createdAt) !== getPurchaseDateKey(createdAt)
+                || Math.abs(roundMoney(Number(currentPurchase.cost || 0)) - roundMoney(total)) > 0.01
+                || buildPurchaseItemsSignature(oldDetails) !== buildPurchaseItemsSignature(normalizedItems)
+            ));
+
+        if (shouldCheckDuplicate) {
+            const confirmDuplicate = normalizeBooleanFlag(req.body?.confirmDuplicate, false);
+            const duplicateCandidates = await findDuplicatePurchasesForRequest({
+                supplierId: supplierRecord.id,
+                invoice: factura,
+                dateValue: createdAt,
+                total,
+                items: normalizedItems,
+                excludePurchaseId: purchaseId,
+                transaction
+            });
+            if (duplicateCandidates.length > 0 && !confirmDuplicate) {
+                await transaction.rollback();
+                return res.status(409).json({
+                    code: 'DUPLICATE_PURCHASE_CONFIRMATION_REQUIRED',
+                    message: 'Ya existe otra compra con los mismos datos. Revisala o confirmá que querés guardar los cambios igual.',
+                    duplicates: duplicateCandidates
+                });
+            }
+        }
 
         // 3. Calcular y aplicar diferencias de stock
         for (const stockId of allStockIds) {
+            const stockItem = await StockModel.findByPk(stockId, { transaction });
+            if (!stockItem) continue;
+            stockIdsForCostRecalc.add(stockId);
+
             const oldQty = oldDetailsMap.get(stockId) || 0;
             const newQty = newDetailsMap.get(stockId) || 0;
             const diff = newQty - oldQty;
-
             if (diff !== 0) {
-                const stockItem = await StockModel.findByPk(stockId, { transaction });
-                if (stockItem) {
-                    await stockItem.increment('stock', { by: diff, transaction });
-                    // Opcional: Actualizar costo si es necesario (aquí se usa el costo del último item)
-                    const newItemData = normalizedItems.find(item => item.stock_id === stockId);
-                    if (newItemData) {
-                        await stockItem.update({ cost: newItemData.unitCost }, { transaction });
-                    }
-                    changedStockIds.add(stockId);
-                }
+                await stockItem.increment('stock', { by: diff, transaction });
+                changedStockIds.add(stockId);
             }
         }
 
@@ -1367,6 +1815,7 @@ export const updatePurchase = async (req, res) => {
         }));
 
         await PurchasesDetailsModel.bulkCreate(detailsToCreate, { transaction });
+        await recalculateStockCostsFromLatestPurchase([...stockIdsForCostRecalc], transaction);
 
         // 6. Confirmar la transacción
         await transaction.commit();
@@ -5694,65 +6143,13 @@ export const voidSupplierPayment = async (req, res) => {
             throw new ValidationError('Proveedor no encontrado', 404);
         }
 
-        let voidCashMovementId = null;
-        if (payment.cash_movement_id) {
-            const movement = await CashSessionMovementModel.findByPk(payment.cash_movement_id, { transaction });
-            const session = movement
-                ? await CashSessionsModel.findByPk(movement.cash_session_id, { transaction })
-                : null;
-
-            if (!movement || !session || session.status !== 'abierta') {
-                throw new ValidationError('No se puede anular el pago porque la caja asociada está cerrada.');
-            }
-
-            const reverseMovement = await CashSessionMovementModel.create({
-                cash_session_id: movement.cash_session_id,
-                user_id: req.usuario.id,
-                type: 'ingreso',
-                amount: payment.amount,
-                description: `Anulación pago proveedor ${supplier.nombre} - Pago #${payment.id}`
-            }, { transaction });
-            voidCashMovementId = reverseMovement.id;
-
-            await logAudit({
-                user_id: req.usuario.id,
-                action: 'CASH_INCOME',
-                entity_type: 'cash_session',
-                entity_id: movement.cash_session_id,
-                session_id: movement.cash_session_id,
-                new_values: { amount: payment.amount, description: `Anulación pago proveedor ${supplier.nombre}` },
-                details: `Ingreso de efectivo por anulación de pago a proveedor ${supplier.nombre}.`
-            }, req, transaction);
-        }
-
-        await payment.update({
-            voided_at: new Date(),
-            voided_by: req.usuario?.nombre || req.usuario?.username || 'Sistema',
-            voided_by_id: req.usuario?.id || null,
-            void_reason: String(reason || '').trim() || null,
-            void_cash_movement_id: voidCashMovementId
-        }, { transaction });
-
-        const affectedPurchases = await markChequeVoidedPurchasesAsCurrentAccount(
-            payment,
+        const { affectedPurchases } = await voidSupplierPaymentInTransaction({
             req,
-            transaction
-        );
-
-        await logAudit({
-            user_id: req.usuario.id,
-            action: 'ANULAR_PAGO_PROVEEDOR',
-            entity_type: 'supplier_payment',
-            entity_id: payment.id,
-            session_id: payment.cash_session_id || null,
-            old_values: { amount: payment.amount, payment_method: payment.payment_method },
-            new_values: {
-                voided_at: payment.voided_at,
-                reason: payment.void_reason,
-                affected_purchases: affectedPurchases
-            },
-            details: `Se anuló el pago #${payment.id} del proveedor ${supplier.nombre}.`
-        }, req, transaction);
+            transaction,
+            supplier,
+            payment,
+            reason
+        });
 
         await transaction.commit();
 
