@@ -37,6 +37,7 @@ const toNumber = (value) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
 };
+const isFlagEnabled = (value) => value === true || value === 1 || value === '1' || value === 'true';
 
 const todayArgentina = () => {
     const parts = new Intl.DateTimeFormat('en', {
@@ -181,6 +182,21 @@ const normalizeDetails = async (details, transaction) => {
 
     const stockMap = new Map(stockItems.map((item) => [Number(item.id), item]));
     const presentationMap = new Map(presentations.map((item) => [Number(item.id), item]));
+    const refillComponentIds = [...new Set(
+        stockItems
+            .map((item) => Number(item.refill_component_id))
+            .filter((id) => Number.isInteger(id) && id > 0)
+    )];
+    const refillComponents = refillComponentIds.length
+        ? await StockModel.findAll({
+            where: { id: { [Op.in]: refillComponentIds } },
+            attributes: ['id', 'name', 'cost'],
+            transaction,
+        })
+        : [];
+    const refillComponentMap = new Map(
+        refillComponents.map((item) => [Number(item.id), item])
+    );
 
     return details.map((item, index) => {
         const lineNumber = index + 1;
@@ -188,6 +204,7 @@ const normalizeDetails = async (details, transaction) => {
         const unitPrice = toNumber(item.unit_price);
         const rawStockId = item.stock_id ? Number(item.stock_id) : null;
         const rawPresentationId = item.presentation_id ? Number(item.presentation_id) : null;
+        const isRefill = isFlagEnabled(item.is_refill);
 
         if (quantity === null || quantity <= 0) {
             throw new QuoteError(`La cantidad del ítem ${lineNumber} debe ser mayor a cero.`);
@@ -242,6 +259,63 @@ const normalizeDetails = async (details, transaction) => {
 
         const lineTotal = roundMoney(quantity * unitPrice);
         const cost = toNumber(item.cost);
+        let lineCost = cost !== null && cost >= 0 ? roundMoney(cost) : null;
+        let refillValues = {
+            is_refill: false,
+            base_price: roundMoney(unitPrice),
+            refill_component_id: null,
+            refill_component_name: null,
+            refill_quantity: null,
+            refill_unit_cost: null,
+        };
+
+        if (isRefill) {
+            if (presentation) {
+                throw new QuoteError(`El ítem ${lineNumber} no puede combinar refill con una presentación.`);
+            }
+            if (!stock) {
+                throw new QuoteError(`El ítem ${lineNumber} debe ser un producto compuesto para usar refill.`);
+            }
+            if (stock.product_type !== 'composite') {
+                throw new QuoteError(`${stock.name} no es un producto compuesto y no admite refill.`);
+            }
+            if (!stock.refill_component_id) {
+                throw new QuoteError(`${stock.name} no tiene un envase configurado para refill.`);
+            }
+            if (!Number.isInteger(quantity)) {
+                throw new QuoteError(`La cantidad refill de ${stock.name} debe ser un número entero.`);
+            }
+            const refillPrice = toNumber(stock.refill_price);
+            if (refillPrice === null || refillPrice < 0) {
+                throw new QuoteError(`${stock.name} no tiene precio refill configurado.`);
+            }
+            const refillComponent = refillComponentMap.get(Number(stock.refill_component_id));
+            if (!refillComponent) {
+                throw new QuoteError(`El envase configurado para ${stock.name} no existe.`);
+            }
+
+            const requestedBasePrice = toNumber(item.base_price);
+            const productPrice = toNumber(stock.price);
+            const basePrice = requestedBasePrice !== null && requestedBasePrice >= 0
+                ? requestedBasePrice
+                : (productPrice !== null && productPrice >= 0 ? productPrice : unitPrice);
+            const productCost = toNumber(stock.cost);
+            const refillComponentCost = toNumber(refillComponent.cost) ?? 0;
+            const netUnitCost = Math.max(
+                0,
+                roundMoney((productCost !== null ? productCost : (cost ?? 0)) - refillComponentCost)
+            );
+
+            lineCost = roundMoney(netUnitCost);
+            refillValues = {
+                is_refill: true,
+                base_price: roundMoney(basePrice),
+                refill_component_id: Number(refillComponent.id),
+                refill_component_name: refillComponent.name,
+                refill_quantity: roundQuantity(quantity),
+                refill_unit_cost: roundMoney(refillComponentCost),
+            };
+        }
 
         return {
             stock_id: stockId || null,
@@ -253,7 +327,8 @@ const normalizeDetails = async (details, transaction) => {
             base_quantity: roundQuantity(baseQuantity),
             unit_price: roundMoney(unitPrice),
             line_total: lineTotal,
-            cost: cost !== null && cost >= 0 ? roundMoney(cost) : null,
+            cost: lineCost,
+            ...refillValues,
             notes: item.notes ? String(item.notes).trim() : null,
         };
     });

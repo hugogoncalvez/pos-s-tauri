@@ -30,7 +30,7 @@ import { StyledButton } from '../styledComponents/ui/StyledButton';
 import { usePermissions } from '../hooks/usePermissions';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { UseFetchQuery } from '../hooks/useQuery';
-import { findStockShortages, getQuoteLineStockStatus } from '../functions/salesLogic';
+import { findStockShortages, getCompositeShortages, getQuoteLineStockStatus } from '../functions/salesLogic';
 
 const formatMoney = (value) => Number(value || 0).toLocaleString('es-AR', {
     style: 'currency',
@@ -117,6 +117,12 @@ const QuoteDetailsModal = ({ open, quote, onClose, onPrint, onConvert, onAnular 
         () => new Map(aggregateShortages.map((shortage) => [Number(shortage.stockId), shortage])),
         [aggregateShortages]
     );
+
+    const compositeShortages = useMemo(
+        () => getCompositeShortages(aggregateShortages),
+        [aggregateShortages]
+    );
+    const hasCompositeShortage = compositeShortages.length > 0;
 
     if (!quote) return null;
 
@@ -278,6 +284,11 @@ const QuoteDetailsModal = ({ open, quote, onClose, onPrint, onConvert, onAnular 
                                                 {item.presentation_name}
                                             </Typography>
                                         )}
+                                        {item.is_refill && (
+                                            <Typography variant="caption" color="info.main" fontWeight={700} display="block">
+                                                Refill — trae envase{item.refill_component_name ? ` (${item.refill_component_name})` : ''}
+                                            </Typography>
+                                        )}
                                     </TableCell>
                                     <TableCell align="center">{item.unit_name || '-'}</TableCell>
                                     <TableCell align="right">{formatQuantity(item.quantity)}</TableCell>
@@ -290,7 +301,17 @@ const QuoteDetailsModal = ({ open, quote, onClose, onPrint, onConvert, onAnular 
                     </Table>
                 </TableContainer>
 
-                {showStock && aggregateShortages.length > 0 && (
+                {showStock && hasCompositeShortage && (
+                    <Alert severity="error" sx={{ mt: 2 }}>
+                        No se puede convertir: los productos compuestos sin stock deben producirse primero desde Stock.
+                        {' '}
+                        {compositeShortages.map((shortage) => (
+                            `${shortage.name}: faltan ${formatStockValue(shortage.missing, shortage.unit)}`
+                        )).join('; ')}
+                    </Alert>
+                )}
+
+                {showStock && aggregateShortages.length > 0 && !hasCompositeShortage && (
                     <Alert severity="warning" sx={{ mt: 2 }}>
                         Stock insuficiente para {aggregateShortages.length === 1 ? '1 producto' : `${aggregateShortages.length} productos`}. Al convertir el presupuesto se volverá a validar.
                     </Alert>
@@ -356,8 +377,14 @@ const QuoteDetailsModal = ({ open, quote, onClose, onPrint, onConvert, onAnular 
                         variant="contained"
                         startIcon={<ConvertIcon />}
                         onClick={() => onConvert(quote)}
-                        disabled={!isOnline}
-                        title={!isOnline ? 'Requiere conexión' : 'Convertir en venta'}
+                        disabled={!isOnline || loadingStock || hasCompositeShortage}
+                        title={!isOnline
+                            ? 'Requiere conexión'
+                            : loadingStock
+                                ? 'Verificando stock...'
+                                : hasCompositeShortage
+                                    ? 'Producí los compuestos sin stock para convertir'
+                                    : 'Convertir en venta'}
                     >
                         Convertir en venta
                     </StyledButton>

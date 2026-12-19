@@ -285,11 +285,13 @@ db.addHook('afterConnect', () => {
 });
 
 // Verificación inicial
-checkConnection().catch(err => {
-    console.error('❌ No se pudo establecer la conexión inicial:', err.message);
-    console.log('🔄 Iniciando loop de reconexión automática...');
-    startReconnectLoop();
-});
+if (!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
+    checkConnection().catch(err => {
+        console.error('❌ No se pudo establecer la conexión inicial:', err.message);
+        console.log('🔄 Iniciando loop de reconexión automática...');
+        startReconnectLoop();
+    });
+}
 
 // Health check con timeout explícito — sin esto el health check se colgaba indefinidamente
 export const healthCheck = async () => {

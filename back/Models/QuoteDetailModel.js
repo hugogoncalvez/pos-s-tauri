@@ -63,6 +63,31 @@ const QuoteDetailModel = db.define('quote_detail', {
         type: DataTypes.DECIMAL(12, 2),
         allowNull: true,
     },
+    is_refill: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+    },
+    base_price: {
+        type: DataTypes.DECIMAL(12, 2),
+        allowNull: true,
+    },
+    refill_component_id: {
+        type: DataTypes.INTEGER,
+        allowNull: true,
+    },
+    refill_component_name: {
+        type: DataTypes.STRING(255),
+        allowNull: true,
+    },
+    refill_quantity: {
+        type: DataTypes.DECIMAL(12, 3),
+        allowNull: true,
+    },
+    refill_unit_cost: {
+        type: DataTypes.DECIMAL(12, 4),
+        allowNull: true,
+    },
     notes: {
         type: DataTypes.STRING(255),
         allowNull: true,

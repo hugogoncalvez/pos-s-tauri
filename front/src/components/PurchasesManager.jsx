@@ -257,7 +257,7 @@ const PurchasesManager = () => {
     const { data: suppliersData, isLoading: isLoadingSuppliers, refetch: refetchSuppliers } = UseFetchQuery('suppliers', '/suppliers', true, 0);
     const { data: stockData, isLoading: isLoadingStock, refetch: reStock } = UseFetchQuery(
         ['stock', productSearchTerm], // La clave de la query debe incluir el término de búsqueda
-        `/stock?limit=100&name=${productSearchTerm}`,
+        `/stock?limit=100&name=${productSearchTerm}&purchasable=true`,
         true,
         0,
         { placeholderData: keepPreviousData } // Mantener datos anteriores mientras se carga
@@ -578,7 +578,7 @@ const PurchasesManager = () => {
         }
 
         try {
-            const { data: product } = await Api.get(`/stock/barcode/${cleanBarcode}`);
+            const { data: product } = await Api.get(`/stock/barcode/${cleanBarcode}?purchasable=true`);
             if (requestId !== barcodeRequestIdRef.current) return; // Llegó una respuesta vieja
 
             handleProductSelection(product);

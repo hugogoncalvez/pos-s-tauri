@@ -32,6 +32,10 @@ db.version(7).stores({
   offline_config: 'key, value' // Para guardar configuraciones como el usuario offline
 });
 
+db.version(8).stores({
+  product_components: '++id, parent_stock_id, component_stock_id, &[parent_stock_id+component_stock_id]'
+});
+
 // --- Definición del Usuario Offline ---
 export const OFFLINE_USER = {
   id: -1,

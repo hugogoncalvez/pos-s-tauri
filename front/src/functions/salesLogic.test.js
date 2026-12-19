@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findStockShortages, getQuoteLineStockStatus } from './salesLogic.js';
+import {
+    findStockShortages,
+    getCompositeShortages,
+    getQuoteLineStockStatus,
+    getRefillComponentName,
+    isRefillableProduct,
+} from './salesLogic.js';
 
 test('detecta stock insuficiente en la conversión de un presupuesto', () => {
     const items = [
@@ -11,7 +17,7 @@ test('detecta stock insuficiente en la conversión de un presupuesto', () => {
     ];
 
     assert.deepEqual(findStockShortages(items, products), [
-        { stockId: 10, name: 'Flete', available: 0, requested: 1, missing: 1, unit: '' },
+        { stockId: 10, name: 'Flete', available: 0, requested: 1, missing: 1, unit: '', product: products[0] },
     ]);
 });
 
@@ -25,7 +31,7 @@ test('agrupa cantidades del mismo producto y conserva los nombres de las líneas
     ];
 
     assert.deepEqual(findStockShortages(items, products), [
-        { stockId: 20, name: 'Cemento / Cemento (bolsa)', available: 12, requested: 15, missing: 3, unit: 'kg' },
+        { stockId: 20, name: 'Cemento / Cemento (bolsa)', available: 12, requested: 15, missing: 3, unit: 'kg', product: products[0] },
     ]);
 });
 
@@ -130,4 +136,56 @@ test('no controla stock en líneas manuales y marca productos no disponibles', (
         ).status,
         'unknown'
     );
+});
+
+
+test('detecta solo compuestos entre los faltantes de stock', () => {
+    const simple = { id: 1, product_type: 'simple' };
+    const composite = { id: 2, product_type: 'composite' };
+    const shortages = [
+        { stockId: 1, product: simple, missing: 1 },
+        { stockId: 2, product: composite, missing: 2 },
+    ];
+
+    assert.deepEqual(getCompositeShortages(shortages), [
+        { stockId: 2, product: composite, missing: 2 },
+    ]);
+});
+
+test('habilita refill solo para compuestos con envase y precio configurado', () => {
+    assert.equal(isRefillableProduct({
+        product_type: 'composite',
+        refill_component_id: 10,
+        refill_price: '25000',
+    }), true);
+
+    assert.equal(isRefillableProduct({
+        product_type: 'simple',
+        refill_component_id: 10,
+        refill_price: 25000,
+    }), false);
+
+    assert.equal(isRefillableProduct({
+        product_type: 'composite',
+        refill_component_id: null,
+        refill_price: 25000,
+    }), false);
+
+    assert.equal(isRefillableProduct({
+        product_type: 'composite',
+        refill_component_id: 10,
+        refill_price: null,
+    }), false);
+});
+
+test('obtiene el nombre del envase configurado para refill', () => {
+    const product = {
+        refill_component_id: 10,
+        components: [
+            { component_stock_id: 10, component: { id: 10, name: 'Big Bag' } },
+        ],
+    };
+
+    assert.equal(getRefillComponentName(product), 'Big Bag');
+    assert.equal(getRefillComponentName({ refill_component_id: 99, components: [] }), null);
 });

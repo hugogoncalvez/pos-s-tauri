@@ -46,8 +46,9 @@ export const useSubmit = (mutationKey) => {
     return useMutation({
         mutationFn: ({ url, values, isFormData = false, method = 'post' }) => performSubmission({ url, values, isFormData, method }),
         mutationKey: [mutationKey],
-        retry: 3,
-        retryDelay: 1000,
+        // No reintentar escrituras: un timeout puede haber guardado igual y el
+        // reintento duplicaria el registro (productos, ventas, pagos, etc.).
+        retry: 0,
         onSuccess: (data, variables) => { // Recibir 'variables'
             // Solo mostrar la alerta si showSuccessAlert no es explícitamente false
             if (variables.showSuccessAlert !== false) {

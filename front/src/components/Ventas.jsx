@@ -5,7 +5,7 @@ import Grid from '@mui/material/Grid';
 import Typography from '@mui/material/Typography';
 import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
 import ClearIcon from '@mui/icons-material/Clear';
-import { IconButton, InputAdornment, Tooltip, CircularProgress, Box, Paper, Alert, Chip, Avatar } from '@mui/material';
+import { IconButton, InputAdornment, Tooltip, CircularProgress, Box, Paper, Alert, Chip, Avatar, Checkbox } from '@mui/material';
 import Storefront from '@mui/icons-material/Storefront';
 import { StyledButton } from '../styledComponents/ui/StyledButton';
 import { StyledTextField } from '../styledComponents/ui/StyledTextField';
@@ -49,7 +49,9 @@ import PendingTicketsModal from '../styledComponents/PendingTicketsModal';
 import SummarySaleModal from '../styledComponents/SummarySaleModal';
 import ManualEntryModal from '../styledComponents/ManualEntryModal';
 import { ProductPresentationModal } from '../styledComponents/ProductPresentationModal';
-import { applyPromotions, findStockShortages } from '../functions/salesLogic';
+import ProductionModal from '../styledComponents/ProductionModal';
+import { applyPromotions, findStockShortages, getCompositeShortages, getRefillComponentName, isRefillableProduct } from '../functions/salesLogic';
+import { getProductionQuantityNeeded } from '../functions/productionLogic';
 import VentasSkeleton from '../styledComponents/skeletons/VentasSkeleton';
 
 const DECIMAL_UNIT_NAMES = new Set([
@@ -75,6 +77,46 @@ const isCreditBalanceMethod = (method) => {
     if (flag === true || Number(flag) === 1) return true;
     const name = (method?.method || method?.nombre || '').trim().toLowerCase();
     return name.includes('saldo a favor');
+};
+
+const escapeSaleHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#039;'
+}[character]));
+
+const formatSaleQuantity = (value) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? String(Number(parsed.toFixed(3))) : '0';
+};
+
+const buildCompositeStockHelp = (product, missingQuantity = 0) => {
+    if (product?.product_type !== 'composite') return '';
+    if (product.stock_mode === 'derived') {
+        return '<p>Es un producto derivado y se producirá automáticamente en la fase 2.</p>';
+    }
+
+    const components = Array.isArray(product.components) ? product.components : [];
+    if (components.length === 0) {
+        return '<p>El producto compuesto no tiene una receta cargada. Cargala desde Stock → editar producto.</p>';
+    }
+
+    const quantityToProduce = Number(missingQuantity) > 0 ? Number(missingQuantity) : 1;
+    const details = components.map((component) => {
+        const componentData = component.component || {};
+        const quantity = Number(component.quantity) || 0;
+        const wastePercent = Number(component.waste_percent) || 0;
+        const required = quantity * quantityToProduce * (1 + (wastePercent / 100));
+        const available = Number(componentData.stock);
+        const unit = componentData.unit?.abreviatura || componentData.unit?.name || '';
+        const unitSuffix = unit ? ` ${unit}` : '';
+        const lacking = Number.isFinite(available) && available < required;
+        return `${escapeSaleHtml(componentData.name || `Producto #${component.component_stock_id}`)}: ${formatSaleQuantity(required)}${unitSuffix}${lacking ? ` (disponible ${formatSaleQuantity(available)})` : ''}`;
+    }).join('<br/>');
+
+    return `<p><strong>Producto compuesto.</strong> Podés producir stock desde Stock → editar producto → Producir.</p><p>Insumos para ${formatSaleQuantity(quantityToProduce)} unidad(es):</p><p>${details}</p>`;
 };
 
 /**
@@ -148,7 +190,7 @@ const Ventas = () => {
   const { data: businessConfig } = UseFetchQuery('businessConfig', '/business-config', true);
   const formatCurrency = (amount) => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(amount || 0);
 
-  const { usuario } = useContext(AuthContext);
+  const { usuario, permisos } = useContext(AuthContext);
   const queryClient = useQueryClient();
 
   // Hook para la mutación de ventas
@@ -216,6 +258,7 @@ const Ventas = () => {
   const [summaryError, setSummaryError] = useState(''); // <-- Nuevo estado para el error del modal
   const [saleCompletedId, setSaleCompletedId] = useState(null); // <--- Nuevo estado para el ID de la venta completada
   const [quoteConversion, setQuoteConversion] = useState(null);
+  const [productionRequest, setProductionRequest] = useState(null);
 
 
   const [paymentOption, setPaymentOption] = useState('single'); // 'single' or 'mixed'
@@ -248,7 +291,7 @@ const Ventas = () => {
   // Hooks
   const { data: stockData, refetch: reStock, isLoading: stockLoading } = UseFetchQuery(
     ['stock', productSearchTerm], // La clave de la query incluye el término de búsqueda
-    `/stock?limit=100&name=${productSearchTerm}`,
+    `/stock?limit=100&name=${productSearchTerm}&sellable=true`,
     !!usuario,
     0,
     { keepPreviousData: true } // Opcional: mantiene los datos anteriores mientras se cargan los nuevos
@@ -355,6 +398,14 @@ const Ventas = () => {
         const hasStock = Boolean(detail.stock_id);
         const hasPresentation = Boolean(detail.presentation_id);
         const productName = detail.product_name || detail.presentation_name || 'Ítem de presupuesto';
+        const isRefill = detail.is_refill === true
+          || detail.is_refill === 1
+          || detail.is_refill === '1'
+          || detail.is_refill === 'true';
+        const rawBasePrice = Number(detail.base_price);
+        const safeBasePrice = Number.isFinite(rawBasePrice) && rawBasePrice >= 0
+          ? rawBasePrice
+          : safeUnitPrice;
 
         return {
           temp_id: Date.now() + Math.random(),
@@ -363,6 +414,12 @@ const Ventas = () => {
           presentation_name: hasPresentation ? detail.presentation_name || null : null,
           quantity: safeQuantity,
           price: safeUnitPrice,
+          base_price: safeBasePrice,
+          refill_price: isRefill ? safeUnitPrice : null,
+          refill_component_id: detail.refill_component_id ? Number(detail.refill_component_id) : null,
+          refill_component_name: detail.refill_component_name || null,
+          is_refill: isRefill,
+          is_refill_available: isRefill,
           name: hasPresentation && detail.presentation_name
             ? `${productName} (${detail.presentation_name})`
             : productName,
@@ -424,19 +481,26 @@ const Ventas = () => {
         return;
       }
 
-      const shortages = findStockShortages(items, products);
+      const productMap = new Map(products.map((product) => [Number(product.id), product]));
+      const enrichedItems = items.map((item) => {
+        if (item.is_manual_entry || !item.stock_id) return item;
+        const product = productMap.get(Number(item.stock_id));
+        const refillAvailable = !item.presentation_id && isRefillableProduct(product);
+        return {
+          ...item,
+          base_price: item.base_price ?? (Number(product?.price) || item.price),
+          refill_price: item.is_refill
+            ? item.price
+            : (refillAvailable ? Number(product.refill_price) : null),
+          refill_component_id: item.refill_component_id
+            || (refillAvailable ? Number(product.refill_component_id) : null),
+          refill_component_name: item.refill_component_name || getRefillComponentName(product),
+          is_refill_available: Boolean(item.is_refill || refillAvailable),
+        };
+      });
 
-      if (shortages.length === 0) {
-        applyQuoteConversion(items);
-        return;
-      }
-
-      const shortageStockIds = new Set(shortages.map((shortage) => shortage.stockId));
-      const itemsWithForcedSale = items.map((item) => (
-        item.stock_id && shortageStockIds.has(Number(item.stock_id))
-          ? { ...item, force_sale: true }
-          : item
-      ));
+      const shortages = findStockShortages(enrichedItems, products);
+      const compositeShortages = getCompositeShortages(shortages);
 
       const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
         '&': '&amp;',
@@ -456,9 +520,46 @@ const Ventas = () => {
         return unit ? `${formatted} ${escapeHtml(unit)}` : formatted;
       };
 
+      if (compositeShortages.length > 0) {
+        const compositeList = compositeShortages
+          .map((shortage) => (
+            `<li><strong>${escapeHtml(shortage.name)}</strong>: faltan ${formatQuantityWithUnit(shortage.missing, shortage.unit)}</li>`
+          ))
+          .join('');
+
+        Swal.fire({
+          title: 'No se puede convertir',
+          html: `
+            <p>El presupuesto tiene productos compuestos sin stock:</p>
+            <ul style="text-align: left; margin: 8px 0 0 16px; padding: 0;">
+              ${compositeList}
+            </ul>
+            <p style="margin-top: 12px;">Producí los faltantes desde Stock y volvé a convertir el presupuesto.</p>
+          `,
+          icon: 'warning',
+          confirmButtonText: 'Entendido',
+        }).then(() => {
+          sessionStorage.removeItem('pendingQuoteConversion');
+          setQuoteConversion(null);
+        });
+        return;
+      }
+
+      if (shortages.length === 0) {
+        applyQuoteConversion(enrichedItems);
+        return;
+      }
+
+      const shortageStockIds = new Set(shortages.map((shortage) => shortage.stockId));
+      const itemsWithForcedSale = enrichedItems.map((item) => (
+        item.stock_id && shortageStockIds.has(Number(item.stock_id))
+          ? { ...item, force_sale: true }
+          : item
+      ));
+
       const shortageList = shortages
         .map((shortage) => (
-          `<li><strong>${escapeHtml(shortage.name)}</strong>: stock actual ${formatQuantityWithUnit(shortage.available, shortage.unit)}, solicitado ${formatQuantityWithUnit(shortage.requested, shortage.unit)}, faltan ${formatQuantityWithUnit(shortage.missing, shortage.unit)}</li>`
+          `<li><strong>${escapeHtml(shortage.name)}</strong>: stock actual ${formatQuantityWithUnit(shortage.available, shortage.unit)}, solicitado ${formatQuantityWithUnit(shortage.requested, shortage.unit)}, faltan ${formatQuantityWithUnit(shortage.missing, shortage.unit)}${buildCompositeStockHelp(shortage.product, shortage.missing)}</li>`
         ))
         .join('');
 
@@ -561,11 +662,11 @@ const Ventas = () => {
     const result = calcularTotalConRecargoDirecto(subtotalConDescuento, mixedPayments, paymentMethods);
 
     if (result.isOverpaid) {
-      return `Se ha excedido el monto del subtotal en ${Math.abs(result.saldoPendiente).toFixed(2)}. Ajuste los montos.`;
+      return `Se ha excedido el monto del subtotal en ${formatCurrency(Math.abs(result.saldoPendiente))}. Ajuste los montos.`;
     }
 
     if (result.saldoPendiente > 0.01) {
-      return `Faltan ${result.saldoPendiente.toFixed(2)} para completar el pago.`;
+      return `Faltan ${formatCurrency(result.saldoPendiente)} para completar el pago.`;
     }
 
     const methodIds = validPayments.map(p => p.payment_method_id);
@@ -595,7 +696,7 @@ const Ventas = () => {
         return 'El saldo a favor solo puede usarse con conexión.';
       }
       if (creditBalanceTotal > availableCreditBalance + 0.001) {
-        return `Saldo a favor insuficiente: disponible $${availableCreditBalance.toFixed(2)}.`;
+        return `Saldo a favor insuficiente: disponible ${formatCurrency(availableCreditBalance)}.`;
       }
     }
 
@@ -664,7 +765,7 @@ const Ventas = () => {
         return;
       }
       if (requestedCreditBalance > availableCreditBalance + 0.001) {
-        setSummaryError(`Saldo a favor insuficiente: disponible $${availableCreditBalance.toFixed(2)}.`);
+        setSummaryError(`Saldo a favor insuficiente: disponible ${formatCurrency(availableCreditBalance)}.`);
         return;
       }
     }
@@ -699,6 +800,9 @@ const Ventas = () => {
         product_name: item.is_manual_entry ? item.name : null,
         force_sale: item.force_sale || false,
         is_manual_entry: item.is_manual_entry || false,
+        is_refill: item.is_refill === true,
+        refill_component_id: item.is_refill ? (item.refill_component_id || null) : null,
+        refill_quantity: item.is_refill ? (item.quantity_for_stock_deduction || item.quantity) : null,
         type: item.type
       }))
     };
@@ -773,7 +877,9 @@ const Ventas = () => {
         cost: item.cost,
         presentation_quantity: item.presentation_id ? item.quantity : null,
         unit_name: item.unitName || item.unit_name || null,
-        line_total: item.cost
+        line_total: item.cost,
+        is_refill: item.is_refill === true,
+        refill_component_name: item.refill_component_name || null
       })),
       sale_payments: paymentOption === 'single'
         ? [{ payment: { method: selectedSinglePaymentType?.method || selectedSinglePaymentType?.nombre || 'Efectivo' }, amount: totalFinal }]
@@ -1128,7 +1234,7 @@ const Ventas = () => {
       if (isSummaryModalOpen) return; // <--- ADD THIS LINE TO PREVENT FALL-THROUGH
 
       // Atajos globales (no se ejecutan si hay otros modales abiertos)
-      const isAnyModalOpen = isCajaModalOpen || showManualEntryModal || showPendingTickets || isPesableModalOpen || isSummaryModalOpen || isPresentationModalOpen;
+      const isAnyModalOpen = isCajaModalOpen || showManualEntryModal || showPendingTickets || isPesableModalOpen || isSummaryModalOpen || isPresentationModalOpen || Boolean(productionRequest);
 
       if (e.altKey && key === 'f') {
         e.preventDefault();
@@ -1205,7 +1311,7 @@ const Ventas = () => {
     };
   }, [
     tempTable, isCajaModalOpen, showManualEntryModal, showPendingTickets,
-    isPesableModalOpen, isSummaryModalOpen, isPresentationModalOpen, handleSaveSale, handleSavePendingTicket, handlePrintPreview,
+    isPesableModalOpen, isSummaryModalOpen, isPresentationModalOpen, productionRequest, handleSaveSale, handleSavePendingTicket, handlePrintPreview,
     totalFinal, paymentMethods, selectedCustomer, isConfirmButtonDisabled, isLoadingActiveSession, activeSessionData,
     currentTicketId, theme
   ]);
@@ -1303,7 +1409,7 @@ const Ventas = () => {
         } else if (Number(selectedCustomer?.id) === 1) {
           setSummaryError('No se puede aplicar saldo a favor al Consumidor Final. Por favor, seleccione un cliente válido.');
         } else if (totalFinal > availableCreditBalance + 0.001) {
-          setSummaryError(`Saldo a favor insuficiente. Disponible: $${availableCreditBalance.toFixed(2)}.`);
+          setSummaryError(`Saldo a favor insuficiente. Disponible: ${formatCurrency(availableCreditBalance)}.`);
         } else {
           setSummaryError('');
         }
@@ -1438,6 +1544,11 @@ const Ventas = () => {
     }
 
     const isCombo = editingItem?.type === 'combo';
+    const editingRefill = Boolean(editingItem?.is_refill);
+    if (editingRefill && !Number.isInteger(parseFloat(quantityPerUnits))) {
+      mostrarError('La cantidad de un refill debe ser entera para reingresar envases.', theme);
+      return;
+    }
 
     let itemToAdd = {
       temp_id: editingItem?.temp_id || Date.now() + Math.random(),
@@ -1454,7 +1565,39 @@ const Ventas = () => {
       category_id: category_id || null,
       units_id: units_id || null,
       is_manual_entry: isCombo ? false : !stock_id,
+      base_price: editingItem?.base_price ?? null,
+      refill_price: editingItem?.refill_price ?? null,
+      refill_component_id: editingItem?.refill_component_id ?? null,
+      refill_component_name: editingItem?.refill_component_name ?? null,
+      is_refill_available: editingItem?.is_refill_available ?? false,
+      is_refill: editingRefill,
     };
+
+    const refillSourceProduct = stock?.products?.find(product => (
+      Number(product.id) === Number(itemToAdd.stock_id)
+    ));
+    if (refillSourceProduct && itemToAdd.type === 'product') {
+      const refillComponent = (refillSourceProduct.components || []).find(component => (
+        Number(component.component_stock_id ?? component.component?.id) === Number(refillSourceProduct.refill_component_id)
+      ));
+      itemToAdd.base_price = itemToAdd.base_price ?? Number(refillSourceProduct.price);
+      itemToAdd.refill_price = itemToAdd.refill_price ?? (
+        refillSourceProduct.refill_price === null || refillSourceProduct.refill_price === undefined
+          ? null
+          : Number(refillSourceProduct.refill_price)
+      );
+      itemToAdd.refill_component_id = itemToAdd.refill_component_id || refillSourceProduct.refill_component_id || null;
+      itemToAdd.refill_component_name = itemToAdd.refill_component_name || refillComponent?.component?.name || null;
+      itemToAdd.is_refill_available = itemToAdd.is_refill_available || Boolean(
+        refillSourceProduct.product_type === 'composite'
+        && refillSourceProduct.refill_component_id
+        && refillSourceProduct.refill_price !== null
+        && refillSourceProduct.refill_price !== undefined
+      );
+    }
+    if (editingRefill && Number(editingItem?.stock_id) !== Number(itemToAdd.stock_id)) {
+      itemToAdd.is_refill = false;
+    }
 
     const isPresentation = itemToAdd.presentation_id !== undefined && itemToAdd.presentation_id !== null;
 
@@ -1483,6 +1626,9 @@ const Ventas = () => {
       }
       // For base products, 'price' from the form is unit price.
       itemToAdd.price = parseFloat(price) || 0; // Unit price
+      if (!itemToAdd.is_refill) {
+        itemToAdd.base_price = itemToAdd.price;
+      }
       itemToAdd.cost = itemToAdd.quantity * itemToAdd.price; // Total cost
       itemToAdd.quantity_for_stock_deduction = itemToAdd.quantity; // Same as display quantity
     }
@@ -1508,6 +1654,7 @@ const Ventas = () => {
             html: `
               <p>Producto: <strong>${itemToAdd.name}</strong></p>
               <p>Cantidad Solicitada: <strong>${itemToAdd.quantity_for_stock_deduction}</strong></p>
+              ${buildCompositeStockHelp(stockItem, itemToAdd.quantity_for_stock_deduction - availableStock)}
               <br/>
               <p>¿Desea continuar la venta y dejar el stock en negativo?</p>
             `,
@@ -1726,7 +1873,11 @@ const Ventas = () => {
       mostrarError(`${product.name} requiere una cantidad entera.`, theme);
       return;
     }
-    const existingItemIndex = tempTable.findIndex(item => item.stock_id === product.id && item.type === 'product');
+    const existingItemIndex = tempTable.findIndex(item => (
+      item.stock_id === product.id
+      && item.type === 'product'
+      && !item.is_refill
+    ));
 
     if (existingItemIndex !== -1) {
       setTempTable(prevTable => {
@@ -1742,17 +1893,33 @@ const Ventas = () => {
         return updatedTable;
       });
     } else {
+      const refillComponent = (product.components || []).find(component => (
+        Number(component.component_stock_id ?? component.component?.id) === Number(product.refill_component_id)
+      ));
       const itemToAdd = {
         temp_id: Date.now() + Math.random(),
         stock_id: product.id,
         quantity: quantity,
-        price: product.price,
+        price: Number(product.price),
+        base_price: Number(product.price),
+        refill_price: product.refill_price === null || product.refill_price === undefined
+          ? null
+          : Number(product.refill_price),
+        refill_component_id: product.refill_component_id || null,
+        refill_component_name: refillComponent?.component?.name || null,
+        is_refill: false,
+        is_refill_available: Boolean(
+          product.product_type === 'composite'
+          && product.refill_component_id
+          && product.refill_price !== null
+          && product.refill_price !== undefined
+        ),
         name: product.name,
         description: product.description,
         category_id: product.category_id,
         units_id: product.units_id,
         unitName: product.unitName,
-        cost: quantity * parseFloat(product.price),
+        cost: quantity * Number(product.price),
         force_sale: forceSale,
         quantity_for_stock_deduction: quantity,
         type: 'product'
@@ -1767,6 +1934,15 @@ const Ventas = () => {
       inputRefCodigoBarra.current?.focus();
     }, 100);
   };
+
+  const canOfferProduction = useCallback((product) => (
+    isOnline
+    && (permisos || []).some((permission) => (
+      permission === 'accion_producir_producto' || permission === 'accion_editar_producto'
+    ))
+    && product?.product_type === 'composite'
+    && product?.stock_mode !== 'derived'
+  ), [isOnline, permisos]);
 
   const handleConfirmInsufficientStock = useCallback((product, quantity) => {
     addItem(product, quantity, true);
@@ -1788,9 +1964,27 @@ const Ventas = () => {
     const availableStock = parseFloat(product.stock);
 
     if (availableStock < requestedQuantity) {
+      if (canOfferProduction(product)) {
+        setProductionRequest({
+          mode: 'product',
+          product,
+          quantityToAdd: quantity,
+          requestedQuantity,
+          initialQuantity: getProductionQuantityNeeded(requestedQuantity, availableStock)
+        });
+        return;
+      }
+
       mostrarConfirmacion({
         title: 'Stock Insuficiente',
-        text: `Producto: ${product.name}. Stock Disponible: ${availableStock}. Stock Solicitado: ${requestedQuantity}. ¿Desea continuar la venta y dejar el stock en negativo?`,
+        html: `
+          <p>Producto: <strong>${escapeSaleHtml(product.name)}</strong></p>
+          <p>Stock Disponible: <strong>${formatSaleQuantity(availableStock)}</strong></p>
+          <p>Stock Solicitado: <strong>${formatSaleQuantity(requestedQuantity)}</strong></p>
+          ${buildCompositeStockHelp(product, requestedQuantity - availableStock)}
+          <br/>
+          <p>¿Desea continuar la venta y dejar el stock en negativo?</p>
+        `,
         icon: 'warning',
         confirmButtonText: 'Sí, continuar',
         cancelButtonText: 'No, cancelar'
@@ -1808,7 +2002,7 @@ const Ventas = () => {
       // Stock suficiente
       addItem(product, quantity, false);
     }
-  }, [tempTable, theme, addItem, handleConfirmInsufficientStock]);
+  }, [tempTable, theme, addItem, handleConfirmInsufficientStock, canOfferProduction]);
 
   const handleAddPesableProduct = useCallback(() => {
     if (!productToWeigh || !weight || parseFloat(weight) <= 0) {
@@ -1869,6 +2063,22 @@ const Ventas = () => {
     const availableStock = stockItem ? stockItem.stock : 0;
 
     if (availableStock < itemToAdd.quantity_for_stock_deduction) {
+      if (canOfferProduction(stockItem)) {
+        setIsPesableModalOpen(false);
+        setProductionRequest({
+          mode: 'weighable',
+          product: stockItem,
+          itemToAdd,
+          quantityToAdd: itemToAdd.quantity_for_stock_deduction,
+          requestedQuantity: itemToAdd.quantity_for_stock_deduction,
+          initialQuantity: getProductionQuantityNeeded(
+            itemToAdd.quantity_for_stock_deduction,
+            availableStock
+          )
+        });
+        return;
+      }
+
       // Cerrar el modal de peso ANTES de mostrar la alerta
       setIsPesableModalOpen(false);
 
@@ -1879,6 +2089,7 @@ const Ventas = () => {
               <p>Producto: <strong>${itemToAdd.name}</strong></p>
               <p>Stock Disponible: <strong>${availableStock}</strong></p>
               <p>Cantidad Solicitada: <strong>${itemToAdd.quantity_for_stock_deduction}</strong></p>
+              ${buildCompositeStockHelp(stockItem, itemToAdd.quantity_for_stock_deduction - availableStock)}
               <br/>
               <p>¿Desea continuar la venta y dejar el stock en negativo?</p>
             `,
@@ -1910,7 +2121,52 @@ const Ventas = () => {
         inputRefCodigoBarra.current?.focus();
       }, 100);
     }
-  }, [productToWeigh, weight, theme, stock, setTempTable, setIsPesableModalOpen, setProductToWeigh, setWeight, setPendingQuantity, setValues]);
+  }, [productToWeigh, weight, theme, stock, setTempTable, setIsPesableModalOpen, setProductToWeigh, setWeight, setPendingQuantity, setValues, canOfferProduction]);
+
+  const handleProductionModalClose = useCallback(() => {
+    const request = productionRequest;
+    setProductionRequest(null);
+    if (request?.mode === 'weighable') {
+      setIsPesableModalOpen(true);
+      return;
+    }
+    focusBarcodeInput();
+  }, [productionRequest, setIsPesableModalOpen]);
+
+  const handleProductionSuccess = useCallback((data) => {
+    const request = productionRequest;
+    if (!request) return;
+    reStock();
+
+    if (request.mode === 'product') {
+      const refreshedProduct = { ...request.product, stock: data.stock, cost: data.cost };
+      const availableAfterProduction = Number(data.stock);
+      const remainingQuantity = getProductionQuantityNeeded(request.requestedQuantity, availableAfterProduction);
+      if (remainingQuantity > 0) {
+        setProductionRequest({
+          ...request,
+          product: refreshedProduct,
+          initialQuantity: remainingQuantity
+        });
+        return;
+      }
+      setProductionRequest(null);
+      addItem(refreshedProduct, request.quantityToAdd, false);
+      focusBarcodeInput();
+      return;
+    }
+
+    if (request.mode === 'weighable') {
+      setProductionRequest(null);
+      setTempTable((prevTable) => [{ ...request.itemToAdd, force_sale: false }, ...prevTable]);
+      setIsPesableModalOpen(false);
+      setProductToWeigh(null);
+      setWeight('');
+      setPendingQuantity(null);
+      setValues((prev) => ({ ...prev, barcode: '' }));
+      setTimeout(() => inputRefCodigoBarra.current?.focus(), 100);
+    }
+  }, [productionRequest, reStock, addItem, setTempTable, setIsPesableModalOpen, setProductToWeigh, setWeight, setPendingQuantity, setValues]);
 
   const handleCustomQuantityEntry = (barcode) => {
     const quantity = parseFloat(barcode);
@@ -1950,7 +2206,7 @@ const Ventas = () => {
 
     setIsScanningBarcode(true);
     try {
-      const { data: item } = await Api.get(`/stock/barcode/${barcode}`);
+      const { data: item } = await Api.get(`/stock/barcode/${barcode}?sellable=true`);
 
       if (!item) {
         mostrarInfo('Producto o combo no encontrado. Presione "Alt+x" para ingresar manualmente', theme);
@@ -2006,7 +2262,7 @@ const Ventas = () => {
             if (availableStock < stockToDeduct) {
               mostrarConfirmacion({
                 title: 'Stock Insuficiente',
-                html: `<p>Stock insuficiente para la presentación <strong>${matchingPresentation.name}</strong>.</p><p>¿Desea forzar la venta?</p>`,
+                html: `<p>Stock insuficiente para la presentación <strong>${matchingPresentation.name}</strong>.</p>${buildCompositeStockHelp(item, stockToDeduct - availableStock)}<p>¿Desea forzar la venta?</p>`,
                 icon: 'warning',
                 confirmButtonText: 'Sí, continuar',
                 cancelButtonText: 'No, cancelar'
@@ -2087,6 +2343,32 @@ const Ventas = () => {
 
 
 
+  const toggleRefill = useCallback((tempId, checked) => {
+    const target = tempTable.find(item => item.temp_id === tempId);
+    if (!target || target.type !== 'product' || !target.is_refill_available) return;
+
+    const product = stock?.products?.find(p => Number(p.id) === Number(target.stock_id));
+    const basePrice = Number(target.base_price ?? product?.price ?? target.price);
+    const unitPrice = checked ? Number(target.refill_price) : basePrice;
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      mostrarError('El producto no tiene un precio refill válido.', theme);
+      return;
+    }
+    const quantity = Number(target.quantity) || 0;
+
+    setTempTable(prevTable => prevTable.map(item => (
+      item.temp_id === tempId
+        ? {
+          ...item,
+          is_refill: checked,
+          base_price: Number.isFinite(basePrice) ? basePrice : item.base_price,
+          price: unitPrice,
+          cost: quantity * unitPrice
+        }
+        : item
+    )));
+  }, [stock, tempTable, theme]);
+
   const columns = useMemo(() => [
     {
       id: 'name',
@@ -2095,6 +2377,11 @@ const Ventas = () => {
       valueGetter: ({ row }) => (
         <Box>
           <Typography>{row.name}</Typography>
+          {row.is_refill && (
+            <Typography variant="caption" sx={{ display: 'block', color: 'info.main', fontWeight: 'bold' }}>
+              Refill — trae envase
+            </Typography>
+          )}
           {row.promotion && (
             <Typography variant="caption" color="success.main">
               {row.promotion.name}
@@ -2118,6 +2405,23 @@ const Ventas = () => {
         // Si el número es un entero, muéstralo sin decimales.
         // Si es un decimal (ej. producto pesable), muéstralo con 3 decimales.
         return num % 1 === 0 ? num : num.toFixed(3);
+      },
+    },
+    {
+      id: 'refill',
+      label: 'Trae envase',
+      align: 'center',
+      valueGetter: ({ row }) => {
+        if (!row.is_refill_available || !Number.isInteger(Number(row.quantity))) return null;
+        return (
+          <Tooltip title={row.is_refill ? 'El cliente trae el envase: precio sin envase' : 'Cobrar con envase'}>
+            <Checkbox
+              size='small'
+              checked={Boolean(row.is_refill)}
+              onChange={(event) => toggleRefill(row.temp_id, event.target.checked)}
+            />
+          </Tooltip>
+        );
       },
     },
     {
@@ -2151,7 +2455,7 @@ const Ventas = () => {
         </Box>
       ),
     },
-  ], [tempTable]); // Depend on tempTable to have access to the full array for index finding
+  ], [tempTable, toggleRefill]); // Depend on tempTable to have access to the full array for index finding
 
   const debouncedSetSearchTerm = useCallback(
     debounce((newValue) => {
@@ -2466,7 +2770,7 @@ const Ventas = () => {
                 <Paper elevation={2} sx={{ backgroundColor: theme.palette.background.tableHeader, color: 'primary.contrastText', display: 'flex', mt: -0.5 }}>
                   <Box sx={{ display: 'flex', justifyContent: 'space-evenly', alignItems: 'center', width: '100%', m: 0, p: 0 }}>
                     <Typography variant="h6" sx={{ fontWeight: 'medium' }}>TOTAL:</Typography>
-                    <Typography variant="h5" sx={{ fontWeight: 'bold' }}>${totalFinal.toFixed(2)}</Typography>
+                    <Typography variant="h5" sx={{ fontWeight: 'bold' }}>{formatCurrency(totalFinal)}</Typography>
                   </Box>
                 </Paper>
               </Grid>
@@ -2631,6 +2935,15 @@ const Ventas = () => {
           onClose={handlePresentationModalClose}
           product={productWithPresentations}
           onSelectPresentation={handleSelectedPresentation}
+        />
+
+        <ProductionModal
+          open={Boolean(productionRequest)}
+          onClose={handleProductionModalClose}
+          product={productionRequest?.product}
+          initialQuantity={productionRequest?.initialQuantity}
+          minQuantity={productionRequest?.initialQuantity}
+          onProduced={handleProductionSuccess}
         />
       </>
     </motion.div >

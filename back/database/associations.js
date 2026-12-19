@@ -38,6 +38,9 @@ import PermissionModel from '../Models/PermissionModel.js';
 import BusinessConfigModel from '../Models/BusinessConfigModel.js';
 import QuoteModel from '../Models/QuoteModel.js';
 import QuoteDetailModel from '../Models/QuoteDetailModel.js';
+import ProductComponentModel from '../Models/ProductComponentModel.js';
+import ProductionOrderModel from '../Models/ProductionOrderModel.js';
+import ProductionOrderComponentModel from '../Models/ProductionOrderComponentModel.js';
 
 
 StockCategoryModel.hasMany(StockModel, { foreignKey: 'category_id' });
@@ -309,6 +312,18 @@ CreditNoteDetailModel.belongsTo(CreditNoteModel, { foreignKey: 'credit_note_id',
 CreditNoteDetailModel.belongsTo(StockModel, { foreignKey: 'stock_id', as: 'stock' });
 CreditNoteDetailModel.belongsTo(SaleDetailModel, { foreignKey: 'sale_detail_id', as: 'sale_detail' });
 
+StockModel.hasMany(ProductComponentModel, { foreignKey: 'parent_stock_id', as: 'components', onDelete: 'CASCADE' });
+ProductComponentModel.belongsTo(StockModel, { foreignKey: 'parent_stock_id', as: 'parent' });
+ProductComponentModel.belongsTo(StockModel, { foreignKey: 'component_stock_id', as: 'component' });
+StockModel.hasMany(ProductComponentModel, { foreignKey: 'component_stock_id', as: 'used_in_components' });
+
+StockModel.hasMany(ProductionOrderModel, { foreignKey: 'parent_stock_id', as: 'production_orders' });
+ProductionOrderModel.belongsTo(StockModel, { foreignKey: 'parent_stock_id', as: 'parent' });
+ProductionOrderModel.hasMany(ProductionOrderComponentModel, { foreignKey: 'production_order_id', as: 'components', onDelete: 'CASCADE' });
+ProductionOrderComponentModel.belongsTo(ProductionOrderModel, { foreignKey: 'production_order_id', as: 'production_order' });
+ProductionOrderComponentModel.belongsTo(StockModel, { foreignKey: 'component_stock_id', as: 'component' });
+ProductionOrderModel.belongsTo(UsuarioModel, { foreignKey: 'created_by_id', as: 'created_by_user' });
+
 export {
   StockCategoryModel, StockModel, PurchaseModel, PurchasesDetailsModel, UnitModel,
   SaleModel, SaleDetailModel, CustomerModel, PaymentModel, PromotionModel, UsuarioModel,
@@ -317,5 +332,6 @@ export {
   ComboModel, ComboItem, UserPermissionModel, PermissionModel, BusinessConfigModel,
   QuoteModel, QuoteDetailModel, SupplierPaymentsModel, SupplierPaymentAllocationModel, PurchaseConditionChangeModel,
   SupplierOrderModel, SupplierOrderDetailModel, SupplierQuoteModel, SupplierQuoteDetailModel,
-  CreditNoteModel, CreditNoteDetailModel
+  CreditNoteModel, CreditNoteDetailModel, ProductComponentModel, ProductionOrderModel,
+  ProductionOrderComponentModel
 };

@@ -233,10 +233,11 @@ export const printReceipt = (data, type, customerName = '', businessData = null,
                     : parseMoney(detail.price);
                 const presentationSuffix = detail.presentation_name ? ` (${detail.presentation_name})` : '';
                 const unitSuffix = !hasPresentation && detail.unit_name ? ` ${detail.unit_name}` : '';
+                const refillSuffix = detail.is_refill ? ' — Refill' : '';
                 const productName = detail.stock?.name || detail.combo?.name || detail.product_name;
                 receiptContent += `
                     <tr>
-                        <td>${sanitizeHtml(productName) || 'Producto Desconocido'}${sanitizeHtml(presentationSuffix)}</td>
+                        <td>${sanitizeHtml(productName) || 'Producto Desconocido'}${sanitizeHtml(presentationSuffix)}${refillSuffix}</td>
                         <td class="text-center">${sanitizeHtml(formatQuantity(displayQuantity))}${sanitizeHtml(unitSuffix)}</td>
                         <td class="text-right">$ ${unitPrice.toFixed(2)}</td>
                         <td class="text-right">$ ${lineTotal.toFixed(2)}</td>
@@ -462,13 +463,14 @@ export const printComanda = (comandaData, options = {}) => {
         const qty = item.quantity || item.cantidad || 1;
         const itemName = sanitizeHtml(item.name || item.nombre || item.stock?.name || 'Producto');
         const presentationStr = item.presentation_name ? ` (${sanitizeHtml(item.presentation_name)})` : '';
+        const refillStr = item.is_refill ? ' — Refill' : '';
         const itemNote = sanitizeHtml(item.note || item.observaciones || item.observacion || '');
 
         html += `
             <div class="item-row">
                 <div class="item-header">
                     <span class="item-qty">${qty} x</span>
-                    <span class="item-name">${itemName}${presentationStr}</span>
+                    <span class="item-name">${itemName}${presentationStr}${refillStr}</span>
                 </div>
                 ${itemNote ? `<div class="item-note">👉 NOTA: ${itemNote}</div>` : ''}
             </div>

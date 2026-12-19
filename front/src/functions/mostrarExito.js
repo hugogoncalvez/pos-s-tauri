@@ -2,13 +2,15 @@ import Swal from "sweetalert2";
 
 export const mostrarExito = (mensaje, theme) => {
     return Swal.fire({
+        // Toast no bloqueante: una alerta modal con backdrop impedia abrir
+        // otro modal durante el tiempo que quedaba visible.
+        toast: true,
+        position: 'top-end',
         icon: 'success',
-        title: 'Éxito',
-        text: mensaje,
+        title: mensaje,
         background: theme.palette.background.paper,
         color: theme.palette.text.primary,
-        confirmButtonColor: theme.palette.success.main,
-        timer: 1500,
+        timer: 2000,
         timerProgressBar: true,
         showConfirmButton: false,
         didOpen: () => {

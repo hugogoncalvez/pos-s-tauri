@@ -7,7 +7,8 @@ import {
     ThemeSettingModel, PendingTicketModel, ProductPresentationsModel, ProductPromotionsModel,
     ComboModel, ComboItem, PermissionModel, UserPermissionModel, BusinessConfigModel,
     QuoteModel, SupplierPaymentsModel, SupplierPaymentAllocationModel, PurchaseConditionChangeModel,
-    SupplierOrderModel, SupplierOrderDetailModel, CreditNoteModel, CreditNoteDetailModel
+    SupplierOrderModel, SupplierOrderDetailModel, CreditNoteModel, CreditNoteDetailModel,
+    ProductComponentModel, ProductionOrderModel
 } from '../database/associations.js';
 import SupplierOrderCounterModel from '../Models/SupplierOrderCounterModel.js';
 import CustomerPaymentsModel from '../Models/CustomerPaymentsModel.js';
@@ -16,6 +17,11 @@ import { Op, QueryTypes } from "sequelize";
 import bcrypt from 'bcryptjs';
 import { logAudit } from '../middleware/auditMiddleware.js';
 import { buildSessionAggregateMap } from '../services/cashAggregates.js';
+import {
+    normalizeRefillConfiguration,
+    replaceRecipe,
+    validateRecipeComponents
+} from '../services/productComponentService.js';
 import modulePermissions from '../config/modulePermissions.js';
 import { getPaymentAmountError } from '../utils/paymentValidation.js';
 
@@ -59,6 +65,26 @@ const formatStockQuantity = (value) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? String(Number(parsed.toFixed(3))) : '0';
 };
+
+const buildStockComponentsInclude = () => ({
+    model: ProductComponentModel,
+    as: 'components',
+    required: false,
+    include: [{
+        model: StockModel,
+        as: 'component',
+        attributes: [
+            'id', 'name', 'stock', 'cost', 'tipo_venta', 'permite_decimales',
+            'units_id', 'product_type', 'stock_mode', 'is_sellable', 'is_purchasable'
+        ],
+        include: [{
+            model: UnitModel,
+            as: 'unit',
+            attributes: ['id', 'name', 'abreviatura'],
+            required: false
+        }]
+    }]
+});
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
@@ -1341,7 +1367,13 @@ export const createFullPurchase = async (req, res) => {
                 updatedAt: newPurchase.createdAt
             }, { transaction });
 
-            const stockItem = await StockModel.findByPk(stock_id, { transaction });
+            const stockItem = await StockModel.findByPk(stock_id, {
+                transaction,
+                lock: transaction.LOCK.UPDATE
+            });
+            if (stockItem && Number(stockItem.is_purchasable) === 0) {
+                throw new ValidationError(`${stockItem.name} no está disponible para compras.`);
+            }
             if (stockItem) {
                 await stockItem.increment('stock', {
                     by: quantity,
@@ -1852,23 +1884,59 @@ export const updatePurchase = async (req, res) => {
 export const createStocks = async (req, res) => {
     const transaction = await db.transaction();
     try {
-        const { presentations, ...productData } = req.body;
-        productData.visible = 1; // Asegurar que el producto sea visible por defecto
+        const { presentations, components, ...productData } = req.body;
+        productData.visible = 1;
 
-        // 1. Crear el producto principal
+        const productType = productData.product_type === 'composite' ? 'composite' : 'simple';
+        productData.product_type = productType;
+        let normalizedComponents = [];
+
+        if (productType === 'composite') {
+            if (Array.isArray(presentations) && presentations.length > 0) {
+                throw new ValidationError('Un producto compuesto no puede tener presentaciones de venta.');
+            }
+            productData.stock_mode = productData.stock_mode === 'derived' ? 'derived' : 'stocked';
+            const validation = await validateRecipeComponents({
+                parentStockId: null,
+                components,
+                transaction
+            });
+            normalizedComponents = validation.components;
+        } else {
+            if (Array.isArray(components) && components.length > 0) {
+                throw new ValidationError('Solo los productos compuestos pueden tener una receta.');
+            }
+            productData.stock_mode = 'stocked';
+        }
+
+        const refillConfiguration = normalizeRefillConfiguration({
+            productType,
+            refillComponentId: productData.refill_component_id,
+            refillPrice: productData.refill_price,
+            components: normalizedComponents
+        });
+        productData.refill_component_id = refillConfiguration.refill_component_id;
+        productData.refill_price = refillConfiguration.refill_price;
+
         const newProduct = await StockModel.create(productData, { transaction });
 
-        // 2. Si hay presentaciones, crearlas y asociarlas
-        if (presentations && Array.isArray(presentations) && presentations.length > 0) {
+        if (productType === 'simple' && presentations && Array.isArray(presentations) && presentations.length > 0) {
             for (const pres of presentations) {
                 await ProductPresentationsModel.create({
                     ...pres,
-                    stock_id: newProduct.id // Enlazar con el ID del nuevo producto
+                    stock_id: newProduct.id
                 }, { transaction });
             }
         }
 
-        // 3. Si todo fue bien, confirmar la transacción
+        if (normalizedComponents.length > 0) {
+            await replaceRecipe({
+                parentStockId: newProduct.id,
+                components: normalizedComponents,
+                transaction
+            });
+        }
+
         await transaction.commit();
 
         res.status(201).json({
@@ -1877,10 +1945,9 @@ export const createStocks = async (req, res) => {
         });
 
     } catch (error) {
-        // 4. Si algo falla, revertir la transacción
         await transaction.rollback();
         console.error("Error en createStocks:", error);
-        res.status(500).json({ message: 'Error al crear el producto: ' + error.message });
+        res.status(error.statusCode || 500).json({ message: 'Error al crear el producto: ' + error.message });
     }
 };
 
@@ -1892,6 +1959,7 @@ export const getStock = async (req, res) => {
             where: {
                 id: req.params.id
             },
+            include: [buildStockComponentsInclude()]
         })
         res.json(stock)
     } catch (error) {
@@ -1910,12 +1978,21 @@ export const getStocks = async (req, res) => {
             supplier_id,
             tipo_venta,
             low_stock,
-            unpaginated
+            unpaginated,
+            sellable,
+            purchasable
         } = req.query;
 
         let whereClause = {
             visible: 1
         };
+
+        if (sellable === 'true') {
+            whereClause.is_sellable = 1;
+        }
+        if (purchasable === 'true') {
+            whereClause.is_purchasable = 1;
+        }
 
         if (name) {
             const searchTerms = name.split(' ').filter(term => term.length > 0);
@@ -1949,6 +2026,8 @@ export const getStocks = async (req, res) => {
                 'id', 'barcode', 'name', 'description', 'cost', 'stock', 'visible',
                 'category_id', 'createdAt', 'updatedAt', 'units_id', 'price',
                 'min_stock', 'tipo_venta', 'supplier_id', 'permite_decimales',
+                'product_type', 'stock_mode', 'is_sellable', 'is_purchasable', 'extra_cost',
+                'refill_component_id', 'refill_price',
                 [db.col('unit.name'), 'unitName'],
                 [db.col('unit.abreviatura'), 'unitAbbreviation'],
                 [db.col('stockCategory.name'), 'categoryName']
@@ -1978,12 +2057,14 @@ export const getStocks = async (req, res) => {
                     as: 'presentations', // Alias defined in associations.js
                     attributes: ['id', 'name', 'quantity_in_base_units', 'price', 'barcode'],
                     required: false, // A product might not have presentations yet
-                }
+                },
+                buildStockComponentsInclude()
             ],
             where: whereClause,
             order: [
                 ["id", "ASC"]
             ],
+            distinct: true,
         };
 
         if (unpaginated !== 'true') {
@@ -2029,6 +2110,8 @@ export const getStocks = async (req, res) => {
 export const getProductByBarcode = async (req, res) => {
     try {
         const { barcode } = req.params;
+        const sellableOnly = req.query.sellable === 'true';
+        const purchasableOnly = req.query.purchasable === 'true';
 
         // 1. Buscar si el código de barras corresponde a un combo activo
         const combo = await ComboModel.findOne({
@@ -2049,6 +2132,9 @@ export const getProductByBarcode = async (req, res) => {
         });
 
         if (combo) {
+            if (purchasableOnly) {
+                return res.status(404).json({ message: 'Producto o combo no encontrado' });
+            }
             // Si se encuentra un combo, devolverlo con un tipo específico
             return res.json({ ...combo.toJSON(), type: 'combo' });
         }
@@ -2062,7 +2148,8 @@ export const getProductByBarcode = async (req, res) => {
                     as: 'stock', // Asegúrate que este alias es correcto
                     include: [
                         { model: UnitModel, as: 'unit', attributes: ['name', 'abreviatura'] },
-                        { model: StockCategoryModel, as: 'stockCategory', attributes: ['name'] }
+                        { model: StockCategoryModel, as: 'stockCategory', attributes: ['name'] },
+                        buildStockComponentsInclude()
                     ]
                 }
             ]
@@ -2070,6 +2157,12 @@ export const getProductByBarcode = async (req, res) => {
 
         if (presentation) {
             const presentationJson = presentation.toJSON();
+            if (sellableOnly && Number(presentationJson.stock.is_sellable) === 0) {
+                return res.status(404).json({ message: 'Producto o combo no encontrado' });
+            }
+            if (purchasableOnly && Number(presentationJson.stock.is_purchasable) === 0) {
+                return res.status(404).json({ message: 'Producto o combo no encontrado' });
+            }
             // Añadir datos de la unidad base para conveniencia del frontend
             presentationJson.unitName = presentationJson.stock.unit.name;
             presentationJson.unitAbbreviation = presentationJson.stock.unit.abreviatura;
@@ -2081,12 +2174,18 @@ export const getProductByBarcode = async (req, res) => {
 
         // 3. Si no es ni combo ni presentación, buscar un producto base
         const product = await StockModel.findOne({
-            where: { barcode, visible: 1 },
+            where: {
+                barcode,
+                visible: 1,
+                ...(sellableOnly ? { is_sellable: 1 } : {}),
+                ...(purchasableOnly ? { is_purchasable: 1 } : {})
+            },
             include: [
                 { model: UnitModel, as: 'unit', attributes: ['name', 'abreviatura'] },
                 { model: StockCategoryModel, as: 'stockCategory', attributes: ['name'] },
                 { model: SupplierModel, as: 'supplier', attributes: ['nombre'] },
-                { model: ProductPresentationsModel, as: 'presentations', required: false }
+                { model: ProductPresentationsModel, as: 'presentations', required: false },
+                buildStockComponentsInclude()
             ]
         });
 
@@ -2150,35 +2249,121 @@ export const checkBarcodeGlobalUniqueness = async (req, res) => {
 export const updateStock = async (req, res) => {
     const transaction = await db.transaction();
     try {
-        const { presentations, ...productData } = req.body; // Extract presentations
+        const { presentations, components, ...productData } = req.body;
         const productId = req.params.id;
+        const hasComponentsPayload = Object.prototype.hasOwnProperty.call(req.body, 'components');
+        const hasRefillComponentPayload = Object.prototype.hasOwnProperty.call(req.body, 'refill_component_id');
+        const hasRefillPricePayload = Object.prototype.hasOwnProperty.call(req.body, 'refill_price');
 
-        // 1. Obtener el estado anterior para la auditoría
-        const productBeforeUpdate = await StockModel.findByPk(productId, { transaction });
+        const productBeforeUpdate = await StockModel.findByPk(productId, {
+            transaction,
+            lock: transaction.LOCK.UPDATE
+        });
         if (!productBeforeUpdate) {
-            await transaction.rollback();
-            return res.status(404).json({ message: 'Producto no encontrado' });
+            throw new ValidationError('Producto no encontrado.', 404);
         }
         const oldValues = productBeforeUpdate.toJSON();
+        const oldProductType = oldValues.product_type || 'simple';
 
-        // 2. Actualizar el producto principal
+        let targetProductType = oldProductType;
+        if (productData.product_type !== undefined) {
+            if (!['simple', 'composite'].includes(productData.product_type)) {
+                throw new ValidationError('El tipo de producto debe ser simple o compuesto.');
+            }
+            targetProductType = productData.product_type;
+        }
+
+        let normalizedComponents = null;
+        let effectiveComponents = [];
+        if (targetProductType === 'composite') {
+            if (Array.isArray(presentations) && presentations.length > 0) {
+                throw new ValidationError('Un producto compuesto no puede tener presentaciones de venta.');
+            }
+
+            productData.product_type = 'composite';
+            productData.stock_mode = productData.stock_mode === 'derived'
+                ? 'derived'
+                : (productData.stock_mode === 'stocked'
+                    ? 'stocked'
+                    : (oldProductType === 'composite' ? (oldValues.stock_mode || 'stocked') : 'stocked'));
+
+            if (hasComponentsPayload) {
+                const validation = await validateRecipeComponents({
+                    parentStockId: productId,
+                    components,
+                    transaction
+                });
+                normalizedComponents = validation.components;
+                effectiveComponents = normalizedComponents;
+            } else if (oldProductType !== 'composite') {
+                throw new ValidationError('Un producto compuesto debe tener al menos un insumo en su receta.');
+            } else {
+                const existingRecipe = await ProductComponentModel.findAll({
+                    where: { parent_stock_id: productId },
+                    attributes: ['component_stock_id'],
+                    transaction
+                });
+                if (existingRecipe.length === 0) {
+                    throw new ValidationError('Un producto compuesto debe tener al menos un insumo en su receta.');
+                }
+                effectiveComponents = existingRecipe.map(component => ({
+                    component_stock_id: Number(component.component_stock_id)
+                }));
+            }
+        } else {
+            if (hasComponentsPayload && Array.isArray(components) && components.length > 0) {
+                throw new ValidationError('Solo los productos compuestos pueden tener una receta.');
+            }
+            productData.product_type = 'simple';
+            productData.stock_mode = 'stocked';
+        }
+
+        const refillConfiguration = targetProductType === 'composite'
+            ? normalizeRefillConfiguration({
+                productType: 'composite',
+                refillComponentId: hasRefillComponentPayload
+                    ? productData.refill_component_id
+                    : oldValues.refill_component_id,
+                refillPrice: hasRefillPricePayload
+                    ? productData.refill_price
+                    : oldValues.refill_price,
+                components: effectiveComponents
+            })
+            : { refill_component_id: null, refill_price: null };
+        productData.refill_component_id = refillConfiguration.refill_component_id;
+        productData.refill_price = refillConfiguration.refill_price;
+
         await StockModel.update(productData, {
             where: { id: productId },
             transaction
         });
 
-        // 3. Manejar presentaciones (reemplazo completo)
         await ProductPresentationsModel.destroy({
             where: { stock_id: productId },
             transaction
         });
 
-        if (presentations && Array.isArray(presentations) && presentations.length > 0) {
+        if (targetProductType === 'simple' && presentations && Array.isArray(presentations) && presentations.length > 0) {
             const presentationsToCreate = presentations.map(pres => ({
                 ...pres,
                 stock_id: productId
             }));
             await ProductPresentationsModel.bulkCreate(presentationsToCreate, { transaction });
+        }
+
+        if (targetProductType === 'composite' && normalizedComponents !== null) {
+            await replaceRecipe({
+                parentStockId: productId,
+                components: normalizedComponents,
+                transaction
+            });
+        }
+
+        if (targetProductType === 'simple') {
+            await ProductComponentModel.destroy({
+                where: { parent_stock_id: productId },
+                transaction
+            });
         }
 
         const auditData = {
@@ -2187,7 +2372,10 @@ export const updateStock = async (req, res) => {
             entity_type: 'stock',
             entity_id: productId,
             old_values: oldValues,
-            new_values: productData,
+            new_values: {
+                ...productData,
+                ...(normalizedComponents !== null ? { components: normalizedComponents } : {})
+            },
             details: `Se actualizó el producto ${oldValues.name} (ID: ${productId}).`
         };
 
@@ -2199,7 +2387,7 @@ export const updateStock = async (req, res) => {
     } catch (error) {
         await transaction.rollback();
         console.error("Error en updateStock:", error);
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({ message: error.message });
     }
 }
 
@@ -2214,6 +2402,22 @@ export const deleteStock = async (req, res) => {
         if (!productToDelete) {
             await transaction.rollback();
             return res.status(404).json({ message: 'Producto no encontrado' });
+        }
+
+        const productionOrderCount = await ProductionOrderModel.count({
+            where: { parent_stock_id: productId },
+            transaction
+        });
+        if (productionOrderCount > 0) {
+            throw new ValidationError('No se puede eliminar el producto porque tiene órdenes de producción asociadas.', 409);
+        }
+
+        const usedInRecipeCount = await ProductComponentModel.count({
+            where: { component_stock_id: productId },
+            transaction
+        });
+        if (usedInRecipeCount > 0) {
+            throw new ValidationError('No se puede eliminar el producto porque es insumo de una receta.', 409);
         }
 
         await productToDelete.destroy({ transaction });
@@ -2232,7 +2436,7 @@ export const deleteStock = async (req, res) => {
         res.json({ message: 'Registro eliminado correctamente' });
     } catch (error) {
         await transaction.rollback();
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({ message: error.message });
     }
 };
 
@@ -3008,6 +3212,7 @@ export const createSale = async (req, res) => {
                     throw new ValidationError('Solo los presupuestos emitidos pueden convertirse en ventas.', 409);
                 }
             }
+            const isQuoteConversion = Boolean(quote_id);
 
             const newSale = await SaleModel.create({
                 total_amount, promotion_discount, surcharge_amount, total_neto,
@@ -3038,6 +3243,20 @@ export const createSale = async (req, res) => {
             console.timeEnd('createSale_pre-load');
 
             const stockItemsMap = new Map(stockItems.map(s => [s.id, s]));
+            const refillComponentIds = [...new Set(
+                stockItems
+                    .map(stock => Number(stock.refill_component_id))
+                    .filter(id => Number.isInteger(id) && id > 0)
+            )];
+            const refillComponentItems = refillComponentIds.length
+                ? await StockModel.findAll({
+                    where: { id: { [Op.in]: refillComponentIds } },
+                    transaction
+                })
+                : [];
+            const refillComponentMap = new Map(
+                refillComponentItems.map(component => [Number(component.id), component])
+            );
             const presentationItemsMap = new Map(presentationItems.map(p => [p.id, p]));
             const comboItemsMap = new Map();
             comboItems.forEach(item => {
@@ -3045,6 +3264,22 @@ export const createSale = async (req, res) => {
                 comboItemsMap.get(item.combo_id).push(item);
             });
             const paymentMethodsMap = new Map(paymentMethodsList.map(pm => [pm.id, pm]));
+
+            const compositeStockIds = stockItems
+                .filter(stock => stock.product_type === 'composite')
+                .map(stock => Number(stock.id));
+            const recipeRows = compositeStockIds.length
+                ? await ProductComponentModel.findAll({
+                    where: { parent_stock_id: { [Op.in]: compositeStockIds } },
+                    attributes: ['id', 'parent_stock_id'],
+                    transaction
+                })
+                : [];
+            const recipeCountByStockId = new Map();
+            recipeRows.forEach(row => {
+                const key = Number(row.parent_stock_id);
+                recipeCountByStockId.set(key, (recipeCountByStockId.get(key) || 0) + 1);
+            });
 
             const creditBalancePayments = payments.filter(payment => {
                 const method = paymentMethodsMap.get(payment.payment_method_id);
@@ -3136,7 +3371,11 @@ export const createSale = async (req, res) => {
                         presentationCount: null,
                         unitName: item.unit_name || null,
                         unitCost,
-                        productName: item.product_name || item.name || null
+                        productName: item.product_name || item.name || null,
+                        isRefill: false,
+                        refillComponent: null,
+                        refillQuantity: 0,
+                        refillPrice: null
                     });
                     continue;
                 }
@@ -3154,11 +3393,68 @@ export const createSale = async (req, res) => {
                     validationErrors.push(`Producto ID ${item.stock_id} no encontrado`);
                     continue;
                 }
+                if (Number(stockItem.is_sellable) === 0) {
+                    validationErrors.push(`${stockItem.name} no está disponible para la venta`);
+                    continue;
+                }
+                if (stockItem.product_type === 'composite') {
+                    if (stockItem.stock_mode === 'derived') {
+                        validationErrors.push(`${stockItem.name} es un producto derivado y se produce automáticamente en la fase 2`);
+                        continue;
+                    }
+                    if ((recipeCountByStockId.get(Number(stockItem.id)) || 0) === 0) {
+                        validationErrors.push(`${stockItem.name} no tiene una receta cargada`);
+                        continue;
+                    }
+                    if (item.presentation_id) {
+                        validationErrors.push(`${stockItem.name} es compuesto y no admite presentaciones`);
+                        continue;
+                    }
+                }
 
                 const rawQuantity = toPositiveNumber(item.quantity);
                 if (rawQuantity === null || rawQuantity <= 0) {
                     validationErrors.push(`${stockItem.name} requiere una cantidad mayor a cero`);
                     continue;
+                }
+
+                const isRefill = item.is_refill === true
+                    || item.is_refill === 1
+                    || item.is_refill === '1'
+                    || item.is_refill === 'true';
+                let refillComponent = null;
+                let refillPrice = null;
+                if (isRefill) {
+                    if (item.presentation_id) {
+                        validationErrors.push(`${stockItem.name} no permite refill con presentaciones`);
+                        continue;
+                    }
+                    if (stockItem.product_type !== 'composite' || !stockItem.refill_component_id) {
+                        validationErrors.push(`${stockItem.name} no tiene un envase/refill configurado`);
+                        continue;
+                    }
+                    refillComponent = refillComponentMap.get(Number(stockItem.refill_component_id));
+                    if (!refillComponent) {
+                        validationErrors.push(`No se encontró el insumo refill de ${stockItem.name}`);
+                        continue;
+                    }
+                    if (!Number.isInteger(rawQuantity)) {
+                        validationErrors.push(`La cantidad de ${stockItem.name} debe ser entera para reingresar envases`);
+                        continue;
+                    }
+                    if (
+                        stockItem.refill_price === null
+                        || stockItem.refill_price === undefined
+                        || String(stockItem.refill_price).trim() === ''
+                    ) {
+                        validationErrors.push(`${stockItem.name} no tiene precio refill configurado`);
+                        continue;
+                    }
+                    refillPrice = Number(stockItem.refill_price);
+                    if (!Number.isFinite(refillPrice) || refillPrice < 0) {
+                        validationErrors.push(`El precio refill de ${stockItem.name} no es válido`);
+                        continue;
+                    }
                 }
 
                 let presentation = null;
@@ -3202,15 +3498,21 @@ export const createSale = async (req, res) => {
                     validationErrors.push(`Importe inválido para ${stockItem.name}`);
                     continue;
                 }
-                if (!item.force_sale && Number(stockItem.stock) < baseQuantity) {
+                if (Number(stockItem.stock) < baseQuantity) {
                     const availableStock = Number(stockItem.stock);
                     const missingStock = baseQuantity - availableStock;
                     const unit = stockItem.unit?.abreviatura || stockItem.unit?.name || '';
                     const unitSuffix = unit ? ` ${unit}` : '';
                     const presentationLabel = presentation ? ` (${presentation.name})` : '';
-                    validationErrors.push(
-                        `Stock insuficiente: ${stockItem.name}${presentationLabel} — stock actual ${formatStockQuantity(availableStock)}${unitSuffix}, solicitado ${formatStockQuantity(baseQuantity)}${unitSuffix}, faltan ${formatStockQuantity(missingStock)}${unitSuffix}`
-                    );
+                    if (isQuoteConversion && stockItem.product_type === 'composite') {
+                        validationErrors.push(
+                            `No se puede convertir el presupuesto: ${stockItem.name}${presentationLabel} no tiene stock suficiente — stock actual ${formatStockQuantity(availableStock)}${unitSuffix}, solicitado ${formatStockQuantity(baseQuantity)}${unitSuffix}. Producí primero desde Stock y volvé a convertir.`
+                        );
+                    } else if (!item.force_sale) {
+                        validationErrors.push(
+                            `Stock insuficiente: ${stockItem.name}${presentationLabel} — stock actual ${formatStockQuantity(availableStock)}${unitSuffix}, solicitado ${formatStockQuantity(baseQuantity)}${unitSuffix}, faltan ${formatStockQuantity(missingStock)}${unitSuffix}`
+                        );
+                    }
                 }
                 if (!presentation && !stockAllowsDecimalQuantity(stockItem) && !Number.isInteger(baseQuantity)) {
                     validationErrors.push(`${stockItem.name} requiere cantidad entera`);
@@ -3221,12 +3523,17 @@ export const createSale = async (req, res) => {
                     lineTotal,
                     presentation,
                     presentationCount,
-                    unitName: stockItem.unit?.name || null
+                    unitName: stockItem.unit?.name || null,
+                    isRefill,
+                    refillComponent,
+                    refillQuantity: isRefill ? baseQuantity : 0,
+                    refillPrice
                 });
             }
             if (validationErrors.length) throw new ValidationError(validationErrors.join('; '));
 
             const stockUpdates = new Map();
+            const stockIncrements = new Map();
             const saleDetailsToCreate = [];
             const auditLogsToCreate = [];
             const stocksToCheck = new Set();
@@ -3239,7 +3546,8 @@ export const createSale = async (req, res) => {
                         quantity: item.quantity,
                         price: item.final_price / item.quantity,
                         cost: 0,
-                        line_total: toPositiveNumber(item.final_price) ?? 0
+                        line_total: toPositiveNumber(item.final_price) ?? 0,
+                        is_refill: false
                     });
                     const components = comboItemsMap.get(item.id) || [];
                     components.forEach(comp => {
@@ -3257,12 +3565,34 @@ export const createSale = async (req, res) => {
                         presentationCount: null,
                         unitName: null,
                         unitCost: null,
-                        productName: null
+                        productName: null,
+                        isRefill: false,
+                        refillComponent: null,
+                        refillQuantity: 0,
+                        refillPrice: null
                     };
-                    const { baseQuantity, lineTotal, presentation, presentationCount, unitName, unitCost, productName } = normalized;
-                    const resolvedUnitCost = item.is_manual_entry
+                    const {
+                        baseQuantity,
+                        lineTotal,
+                        presentation,
+                        presentationCount,
+                        unitName,
+                        unitCost,
+                        productName,
+                        isRefill,
+                        refillComponent,
+                        refillQuantity,
+                        refillPrice
+                    } = normalized;
+                    const fullUnitCost = item.is_manual_entry
                         ? (unitCost ?? (baseQuantity > 0 ? lineTotal / baseQuantity : 0))
-                        : (stockItem?.cost || 0);
+                        : (Number(stockItem?.cost) || 0);
+                    const refillComponentCost = isRefill
+                        ? (Number(refillComponent?.cost) || 0)
+                        : 0;
+                    const resolvedUnitCost = isRefill
+                        ? Math.max(0, fullUnitCost - refillComponentCost)
+                        : fullUnitCost;
 
                     saleDetailsToCreate.push({
                         sales_Id: newSale.id,
@@ -3276,7 +3606,12 @@ export const createSale = async (req, res) => {
                         presentation_quantity: presentationCount,
                         unit_name: unitName,
                         product_name: item.is_manual_entry ? (productName || item.name || 'Producto manual') : null,
-                        line_total: lineTotal
+                        line_total: lineTotal,
+                        is_refill: Boolean(isRefill),
+                        refill_component_id: isRefill ? refillComponent.id : null,
+                        refill_component_name: isRefill ? refillComponent.name : null,
+                        refill_quantity: isRefill ? refillQuantity : null,
+                        refill_unit_cost: isRefill ? refillComponentCost : null
                     });
 
                     if (item.is_manual_entry) {
@@ -3289,8 +3624,34 @@ export const createSale = async (req, res) => {
                             if (Math.abs(Number(presentation.price) - soldPresentationPrice) > 0.0001) {
                                 auditLogsToCreate.push({ user_id, action: 'CAMBIO_PRECIO_MANUAL', entity_type: 'sale_item', entity_id: stock_id, session_id: activeSession.id, new_values: { sale_id: newSale.id, product_name: stockItem.name, presentation_name: presentation.name, original_price: presentation.price, new_price: soldPresentationPrice }, details: `Precio modificado: ${stockItem.name} (${presentation.name})` });
                             }
-                        } else if (Number(stockItem?.price) !== Number(item.price)) {
-                            auditLogsToCreate.push({ user_id, action: 'CAMBIO_PRECIO_MANUAL', entity_type: 'sale_item', entity_id: stock_id, session_id: activeSession.id, new_values: { sale_id: newSale.id, product_name: stockItem.name, original_price: stockItem.price, new_price: item.price }, details: `Precio modificado: ${stockItem.name}` });
+                        } else {
+                            const referencePrice = isRefill ? refillPrice : Number(stockItem?.price);
+                            if (Number(referencePrice) !== Number(item.price)) {
+                                auditLogsToCreate.push({ user_id, action: 'CAMBIO_PRECIO_MANUAL', entity_type: 'sale_item', entity_id: stock_id, session_id: activeSession.id, new_values: { sale_id: newSale.id, product_name: stockItem.name, original_price: referencePrice, new_price: item.price, is_refill: Boolean(isRefill) }, details: `Precio modificado: ${stockItem.name}${isRefill ? ' (refill)' : ''}` });
+                            }
+                        }
+                        if (isRefill && refillComponent) {
+                            stockIncrements.set(
+                                refillComponent.id,
+                                (stockIncrements.get(refillComponent.id) || 0) + refillQuantity
+                            );
+                            auditLogsToCreate.push({
+                                user_id,
+                                action: 'VENTA_REFILL',
+                                entity_type: 'sale_item',
+                                entity_id: stock_id,
+                                session_id: activeSession.id,
+                                new_values: {
+                                    sale_id: newSale.id,
+                                    product_name: stockItem.name,
+                                    refill_component_id: refillComponent.id,
+                                    refill_component_name: refillComponent.name,
+                                    refill_quantity: refillQuantity,
+                                    refill_price: refillPrice,
+                                    refill_unit_cost: refillComponentCost
+                                },
+                                details: `Venta refill: ${refillQuantity} envase(s) de ${refillComponent.name} por ${stockItem.name}`
+                            });
                         }
                         if (item.force_sale && Number(stockItem.stock) - baseQuantity < 0) {
                             auditLogsToCreate.push({ user_id, action: 'VENTA_FORZADA_STOCK_NEGATIVO', entity_type: 'stock', entity_id: stock_id, session_id: activeSession.id, new_values: { product_name: stockItem.name, quantity: baseQuantity, stock_before: stockItem.stock, stock_after: Number(stockItem.stock) - baseQuantity }, details: `Venta forzada: ${baseQuantity} x ${stockItem.name}` });
@@ -3299,10 +3660,21 @@ export const createSale = async (req, res) => {
                 }
             }
 
+            const netStockUpdates = new Map(stockUpdates);
+            for (const [stockId, qty] of stockIncrements.entries()) {
+                netStockUpdates.set(stockId, (netStockUpdates.get(stockId) || 0) - qty);
+            }
+
             console.time('createSale_batch-writes');
             await Promise.all([
                 SaleDetailModel.bulkCreate(saleDetailsToCreate, { transaction }),
-                ...Array.from(stockUpdates.entries()).map(([stockId, qty]) => StockModel.decrement('stock', { by: qty, where: { id: stockId }, transaction }))
+                ...Array.from(netStockUpdates.entries()).map(([stockId, qty]) => {
+                    if (qty === 0) return Promise.resolve();
+                    if (qty > 0) {
+                        return StockModel.decrement('stock', { by: qty, where: { id: stockId }, transaction });
+                    }
+                    return StockModel.increment('stock', { by: Math.abs(qty), where: { id: stockId }, transaction });
+                })
             ]);
             console.timeEnd('createSale_batch-writes');
 
@@ -3640,23 +4012,104 @@ export const getSalesDetails = async (req, res) => {
 
 // Eliminar una venta (para manejo de transacciones fallidas)
 export const deleteSale = async (req, res) => {
+    const transaction = await db.transaction();
     try {
         const saleId = req.params.id;
 
-        // Primero eliminar los detalles de la venta si existen
-        await SaleDetailModel.destroy({
-            where: { sales_Id: saleId }
+        const sale = await SaleModel.findByPk(saleId, {
+            transaction,
+            lock: transaction.LOCK.UPDATE
+        });
+        if (!sale) {
+            throw new ValidationError('Venta no encontrada.', 404);
+        }
+
+        const activeCreditNote = await CreditNoteModel.findOne({
+            where: { sale_id: saleId },
+            transaction
+        });
+        if (activeCreditNote) {
+            throw new ValidationError(
+                `No se puede eliminar la venta porque tiene la nota de crédito #${activeCreditNote.numero} asociada (${activeCreditNote.estado}).`,
+                409
+            );
+        }
+
+        const details = await SaleDetailModel.findAll({
+            where: { sales_Id: saleId },
+            transaction
+        });
+        const comboIds = [...new Set(details
+            .filter(detail => detail.combo_id)
+            .map(detail => Number(detail.combo_id)))];
+        const comboItems = comboIds.length
+            ? await ComboItem.findAll({
+                where: { combo_id: { [Op.in]: comboIds } },
+                transaction
+            })
+            : [];
+        const comboItemsMap = new Map();
+        comboItems.forEach(item => {
+            if (!comboItemsMap.has(Number(item.combo_id))) comboItemsMap.set(Number(item.combo_id), []);
+            comboItemsMap.get(Number(item.combo_id)).push(item);
         });
 
-        // Luego eliminar la venta principal
-        await SaleModel.destroy({
-            where: { id: saleId }
+        const stockUpdates = new Map();
+        for (const detail of details) {
+            if (detail.stock_id) {
+                const stockId = Number(detail.stock_id);
+                stockUpdates.set(stockId, (stockUpdates.get(stockId) || 0) + Number(detail.quantity));
+            }
+            if (detail.combo_id) {
+                const components = comboItemsMap.get(Number(detail.combo_id)) || [];
+                components.forEach(component => {
+                    const stockId = Number(component.stock_id);
+                    const quantity = Number(component.quantity) * Number(detail.quantity);
+                    stockUpdates.set(stockId, (stockUpdates.get(stockId) || 0) + quantity);
+                });
+            }
+        }
+
+        for (const [stockId, quantity] of stockUpdates.entries()) {
+            if (!Number.isFinite(quantity) || quantity === 0) continue;
+            await StockModel.increment('stock', {
+                by: quantity,
+                where: { id: stockId },
+                transaction
+            });
+        }
+
+        await SaleDetailModel.destroy({
+            where: { sales_Id: saleId },
+            transaction
         });
+
+        await SaleModel.destroy({
+            where: { id: saleId },
+            transaction
+        });
+
+        await transaction.commit();
+
+        void logAudit({
+            user_id: req.usuario?.id || null,
+            action: 'ELIMINAR_VENTA',
+            entity_type: 'sale',
+            entity_id: saleId,
+            old_values: sale.toJSON(),
+            new_values: {
+                restored_stock: Object.fromEntries(stockUpdates)
+            },
+            details: `Se eliminó la venta #${saleId} y se repuso el stock de sus productos.`
+        }, req);
 
         res.json({ message: 'Venta eliminada correctamente' });
     } catch (error) {
+        if (!transaction.finished) {
+            await transaction.rollback();
+        }
         console.error("Error al eliminar la venta:", error);
-        res.status(500).json({ message: error.message });
+        res.status(error.statusCode || 500).json({ message: error.message });
     }
 };
 

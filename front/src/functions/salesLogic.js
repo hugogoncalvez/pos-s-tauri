@@ -88,11 +88,38 @@ export const findStockShortages = (items, products) => {
                 requested: entry.requested,
                 missing: entry.requested - available,
                 unit: stockItem.unitAbbreviation || stockItem.unitName || stockItem.unit?.abreviatura || stockItem.unit?.name || '',
+                product: stockItem,
             });
         }
     });
 
     return shortages;
+};
+
+export const getCompositeShortages = (shortages) => (
+    (shortages || []).filter((shortage) => shortage?.product?.product_type === 'composite')
+);
+
+export const isRefillableProduct = (product) => {
+    if (!product || product.product_type !== 'composite' || !product.refill_component_id) {
+        return false;
+    }
+    const rawPrice = product.refill_price;
+    if (rawPrice === null || rawPrice === undefined || String(rawPrice).trim() === '') {
+        return false;
+    }
+    const price = Number(rawPrice);
+    return Number.isFinite(price) && price >= 0;
+};
+
+export const getRefillComponentName = (product) => {
+    const componentId = Number(product?.refill_component_id);
+    if (!componentId) return null;
+    const component = (product?.components || []).find((item) => {
+        const id = Number(item.component_stock_id ?? item.component?.id ?? item.id);
+        return id === componentId;
+    });
+    return component?.component?.name || component?.name || null;
 };
 
 const emptyStockStatus = (status) => ({

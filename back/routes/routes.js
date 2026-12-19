@@ -4,6 +4,7 @@ import { verificarSesion } from "../middleware/auth.js";
 import checkPermission from '../middleware/checkPermission.js';
 import { getSupplierQuotes, getSupplierQuote, createSupplierQuote, updateSupplierQuote, receiveSupplierQuote, convertSupplierQuoteToOrder, duplicateSupplierQuote, voidSupplierQuote } from '../controllers/supplierQuoteController.js';
 import { getSaleReturnableItems, createCreditNote, getCreditNotes, getCreditNote } from '../controllers/creditNoteController.js';
+import { produceComposite, getProductionOrders } from '../controllers/productionController.js';
 
 import {
     // ... (all existing controllers)
@@ -153,6 +154,8 @@ authenticatedRouter.get('/stock/:id', checkPermission('listar_productos'), getSt
 authenticatedRouter.delete('/delstock/:id', checkPermission('accion_eliminar_producto'), deleteStock);
 authenticatedRouter.put('/upstock/:id', checkPermission('accion_editar_producto'), updateStock);
 authenticatedRouter.post('/stock/importar', checkPermission('accion_importar_stock'), upload.single('file'), importarStock);
+authenticatedRouter.post('/stock/:id/produce', checkPermission(['accion_producir_producto', 'accion_editar_producto']), produceComposite);
+authenticatedRouter.get('/production-orders', checkPermission(['accion_producir_producto', 'accion_editar_producto']), getProductionOrders);
 authenticatedRouter.get('/category', checkPermission('listar_productos'), getCategories);
 authenticatedRouter.post('/category', checkPermission('accion_crear_producto'), createCategory);
 authenticatedRouter.get('/units', checkPermission('listar_productos'), getUnits);

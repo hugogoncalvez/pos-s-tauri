@@ -30,6 +30,11 @@ import PrintIcon from '@mui/icons-material/Print';
 import { mostrarConfirmacion } from '../functions/mostrarConfirmacion';
 import { printReceipt } from '../functions/printUtils';
 
+const formatCurrency = (amount) => new Intl.NumberFormat('es-AR', {
+  style: 'currency',
+  currency: 'ARS'
+}).format(Number(amount) || 0);
+
 const SurchargeBreakdownDisplay = ({ open, surchargeDetails, totalRecargos }) => {
   const hasContent = surchargeDetails && surchargeDetails.some(d => d.surchargeAmount > 0);
 
@@ -52,11 +57,11 @@ const SurchargeBreakdownDisplay = ({ open, surchargeDetails, totalRecargos }) =>
                   <Typography variant="body2">{detail.methodName}:</Typography>
                 </Box>
                 <Box sx={{ width: '25%', textAlign: 'right' }}>
-                  <Typography variant="body2">${detail.amountEntered.toFixed(2)}</Typography>
+                  <Typography variant="body2">{formatCurrency(detail.amountEntered)}</Typography>
                 </Box>
                 <Box sx={{ width: '33.33%', textAlign: 'right' }}>
                   <Typography variant="caption" color="warning.main">
-                    +${detail.surchargeAmount.toFixed(2)} ({detail.percentage}%)
+                    +{formatCurrency(detail.surchargeAmount)} ({detail.percentage}%)
                   </Typography>
                 </Box>
               </Box>
@@ -339,7 +344,7 @@ const SummarySaleModal = ({
 
         {availableCreditBalance > 0 && !singleUsesCreditBalance && (
           <Alert severity="info" sx={{ mt: 2 }}>
-            Saldo a favor disponible: ${availableCreditBalance.toFixed(2)}. Puede aplicarlo con el método &quot;Saldo a Favor&quot; (total o parcial en pago mixto).
+            Saldo a favor disponible: {formatCurrency(availableCreditBalance)}. Puede aplicarlo con el método &quot;Saldo a Favor&quot; (total o parcial en pago mixto).
           </Alert>
         )}
 
@@ -353,12 +358,12 @@ const SummarySaleModal = ({
           alignItems: 'center'
         }}>
           <Typography>Subtotal:</Typography>
-          <Typography sx={{ textAlign: 'right' }}>${subtotal.toFixed(2)}</Typography>
+          <Typography sx={{ textAlign: 'right' }}>{formatCurrency(subtotal)}</Typography>
 
           {descuentoAplicado > 0 && (
             <>
               <Typography color="error">Descuento:</Typography>
-              <Typography color="error" sx={{ textAlign: 'right' }}>-${descuentoAplicado.toFixed(2)}</Typography>
+              <Typography color="error" sx={{ textAlign: 'right' }}>-{formatCurrency(descuentoAplicado)}</Typography>
             </>
           )}
 
@@ -370,7 +375,7 @@ const SummarySaleModal = ({
                   <KeyboardArrowDown sx={{ fontSize: '1.2rem', transition: 'transform 0.3s', transform: surchargeDetailsOpen ? 'rotate(-180deg)' : 'rotate(0)', color: 'warning.main' }} />
                 </IconButton>
               </Box>
-              <Typography color="warning.main" sx={{ textAlign: 'right' }}>+${surchargeAmount.toFixed(2)}</Typography>
+              <Typography color="warning.main" sx={{ textAlign: 'right' }}>+{formatCurrency(surchargeAmount)}</Typography>
             </>
           )}
 
@@ -380,7 +385,7 @@ const SummarySaleModal = ({
 
           <Box sx={{ gridColumn: '1 / -1' }}><Divider sx={{ my: 1 }} /></Box>
           <Typography variant="h6" fontWeight="bold">Total:</Typography>
-          <Typography variant="h6" fontWeight="bold" sx={{ textAlign: 'right' }}>${totalFinal.toFixed(2)}</Typography>
+          <Typography variant="h6" fontWeight="bold" sx={{ textAlign: 'right' }}>{formatCurrency(totalFinal)}</Typography>
         </Box>
 
         <Box sx={{ pt: 2 }}>
@@ -401,14 +406,14 @@ const SummarySaleModal = ({
               <StyledCard sx={{ p: 1 }}>
                 {singleUsesCreditBalance ? (
                   <Typography variant="h6" align="center" sx={{ fontWeight: 'bold', color: 'success.main' }}>
-                    Saldo a aplicar: ${totalFinal.toFixed(2)}
+                    Saldo a aplicar: {formatCurrency(totalFinal)}
                   </Typography>
                 ) : (() => {
                   const parsedAmount = parseFloat(amountReceived);
                   if (amountReceived === '' || isNaN(parsedAmount)) { // Check for empty string or NaN
                     return (
                       <Typography variant="h6" align="center" sx={{ fontWeight: 'bold', color: 'text.secondary' }}>
-                        Cambio: $0.00
+                        Cambio: {formatCurrency(0)}
                       </Typography>
                     );
                   }
@@ -417,14 +422,14 @@ const SummarySaleModal = ({
                   if (difference >= 0) {
                     return (
                       <Typography variant="h6" align="center" sx={{ fontWeight: 'bold', color: 'success.main' }}>
-                        Cambio: ${difference.toFixed(2)}
+                        Cambio: {formatCurrency(difference)}
                       </Typography>
                     );
                   }
                   else {
                     return (
                       <Typography variant="h6" align="center" sx={{ fontWeight: 'bold', color: 'error.main' }}>
-                        Faltan: ${Math.abs(difference).toFixed(2)}
+                        Faltan: {formatCurrency(Math.abs(difference))}
                       </Typography>
                     );
                   }
@@ -434,8 +439,8 @@ const SummarySaleModal = ({
                 <Box sx={{ gridColumn: '1 / -1' }}>
                   <Alert severity={totalFinal > availableCreditBalance ? 'error' : 'info'}>
                     {totalFinal > availableCreditBalance
-                      ? `Saldo a favor insuficiente. Disponible: $${availableCreditBalance.toFixed(2)}. Use pago mixto para aplicar una parte.`
-                      : `Se aplicarán $${totalFinal.toFixed(2)} del saldo a favor. Disponible: $${availableCreditBalance.toFixed(2)}.`}
+                      ? `Saldo a favor insuficiente. Disponible: ${formatCurrency(availableCreditBalance)}. Use pago mixto para aplicar una parte.`
+                      : `Se aplicarán ${formatCurrency(totalFinal)} del saldo a favor. Disponible: ${formatCurrency(availableCreditBalance)}.`}
                   </Alert>
                 </Box>
               )}
@@ -481,7 +486,7 @@ const SummarySaleModal = ({
                           size="small"
                           fullWidth
                           autoComplete="off"
-                          helperText={isCreditBalanceMethod(method) ? `Saldo disponible: $${availableCreditBalance.toFixed(2)}` : undefined}
+                          helperText={isCreditBalanceMethod(method) ? `Saldo disponible: ${formatCurrency(availableCreditBalance)}` : undefined}
                         />
                         {hasSurcharge && (
                           <StyledTextField
